@@ -667,13 +667,19 @@ static int q6lsm_set_params_v3(struct lsm_client *client,
 			       uint8_t *param_data, uint32_t param_size)
 {
 	struct lsm_session_cmd_set_params_v3 *lsm_set_param = NULL;
-	uint16_t pkt_size = 0;
-	int ret = 0;
+	size_t pkt_size = offsetof(struct lsm_session_cmd_set_params_v3,
+				   param_data);
+	int ret;
 
-	pkt_size = sizeof(struct lsm_session_cmd_set_params_v3);
-	/* Only include param size in packet size when inband */
-	if (param_data != NULL)
+	if (!!mem_hdr == !!param_data || !IS_ALIGNED(param_size, sizeof(u32)))
+		return -EINVAL;
+
+	/* APR packet sizes are 16-bit, excluding out-of-band data. */
+	if (param_data) {
+		if (param_size > U16_MAX - pkt_size)
+			return -EOVERFLOW;
 		pkt_size += param_size;
+	}
 
 	lsm_set_param = kzalloc(pkt_size, GFP_KERNEL);
 	if (!lsm_set_param)
@@ -683,20 +689,13 @@ static int q6lsm_set_params_v3(struct lsm_client *client,
 	lsm_set_param->apr_hdr.opcode = LSM_SESSION_CMD_SET_PARAMS_V3;
 	lsm_set_param->payload_size = param_size;
 
-	if (mem_hdr != NULL) {
+	if (mem_hdr)
 		lsm_set_param->mem_hdr = *mem_hdr;
-	} else if (param_data != NULL) {
+	else
 		memcpy(lsm_set_param->param_data, param_data, param_size);
-	} else {
-		pr_err("%s: Received NULL pointers for both memory header and data\n",
-		       __func__);
-		ret = -EINVAL;
-		goto done;
-	}
 
 	ret = q6lsm_apr_send_pkt(client, client->apr, lsm_set_param, true,
 				 NULL);
-done:
 	kfree(lsm_set_param);
 	return ret;
 }
