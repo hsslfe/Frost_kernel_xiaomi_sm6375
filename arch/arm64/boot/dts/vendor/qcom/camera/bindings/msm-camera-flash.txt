@@ -70,6 +70,15 @@ First Level Node - CAM FLASH device
   Value type: <boolean>
   Definition: To identity wled flash hardware support.
 
+- xiaomi,torch-strength-control
+  Usage: optional, Xiaomi Veux rear LM36011 CCI flash only
+  Value type: <boolean>
+  Definition: Expose torch_strength for changing the current of an already
+              active torch. The HAL retains ownership of power and mode.
+              Supports CCI slave 0x64 and current register 0x04, with codes
+              1..44 capped at the stock HAL setting. Do not set this property
+              on auxiliary flash nodes or different flash hardware.
+
 - gpios
   Usage: optional
   Value type: <u32>
