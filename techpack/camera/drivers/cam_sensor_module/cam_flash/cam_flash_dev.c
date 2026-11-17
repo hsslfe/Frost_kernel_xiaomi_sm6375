@@ -4,11 +4,106 @@
  */
 
 #include <linux/module.h>
+#include <linux/sysfs.h>
 #include "cam_flash_dev.h"
 #include "cam_flash_soc.h"
 #include "cam_flash_core.h"
 #include "cam_common_util.h"
 #include "camera_main.h"
+
+/* LM36011 register codes. Keep the maximum at the stock HAL torch current. */
+#define VEUX_TORCH_SID		0x64
+#define VEUX_TORCH_MODE_REG	0x01
+#define VEUX_TORCH_CURRENT_REG	0x04
+#define VEUX_TORCH_MODE_MASK	0x03
+#define VEUX_TORCH_MODE		0x02
+#define VEUX_TORCH_STRENGTH_MAX	44
+
+/* Called with flash_mutex held. Never initialize CCI or change power/mode. */
+static int cam_flash_torch_active(struct cam_flash_ctrl *fctrl)
+{
+	uint32_t mode;
+	int rc;
+
+	if (!fctrl->is_regulator_enabled ||
+		(fctrl->flash_state != CAM_FLASH_STATE_CONFIG &&
+		 fctrl->flash_state != CAM_FLASH_STATE_START))
+		return 0;
+
+	if (fctrl->io_master_info.master_type != CCI_MASTER ||
+		!fctrl->io_master_info.cci_client ||
+		fctrl->io_master_info.cci_client->sid != VEUX_TORCH_SID)
+		return -EOPNOTSUPP;
+
+	rc = camera_io_dev_read(&fctrl->io_master_info,
+		VEUX_TORCH_MODE_REG, &mode, CAMERA_SENSOR_I2C_TYPE_BYTE,
+		CAMERA_SENSOR_I2C_TYPE_BYTE);
+	if (rc < 0)
+		return rc;
+
+	return (mode & VEUX_TORCH_MODE_MASK) == VEUX_TORCH_MODE;
+}
+
+static ssize_t torch_strength_show(struct device *dev,
+	struct device_attribute *attr, char *buf)
+{
+	struct cam_flash_ctrl *fctrl = dev_get_drvdata(dev);
+	uint32_t strength = VEUX_TORCH_STRENGTH_MAX;
+	int rc;
+
+	if (!fctrl)
+		return -ENODEV;
+
+	mutex_lock(&fctrl->flash_mutex);
+	rc = cam_flash_torch_active(fctrl);
+	if (rc > 0)
+		rc = camera_io_dev_read(&fctrl->io_master_info,
+			VEUX_TORCH_CURRENT_REG, &strength,
+			CAMERA_SENSOR_I2C_TYPE_BYTE, CAMERA_SENSOR_I2C_TYPE_BYTE);
+	mutex_unlock(&fctrl->flash_mutex);
+	if (rc < 0)
+		return rc;
+
+	return scnprintf(buf, PAGE_SIZE, "%u\n", strength);
+}
+
+static ssize_t torch_strength_store(struct device *dev,
+	struct device_attribute *attr, const char *buf, size_t count)
+{
+	struct cam_flash_ctrl *fctrl = dev_get_drvdata(dev);
+	struct cam_sensor_i2c_reg_array reg = { 0 };
+	struct cam_sensor_i2c_reg_setting settings = { 0 };
+	unsigned int strength;
+	int rc;
+
+	if (!fctrl)
+		return -ENODEV;
+	if (kstrtouint(buf, 10, &strength) || !strength ||
+		strength > VEUX_TORCH_STRENGTH_MAX)
+		return -EINVAL;
+
+	mutex_lock(&fctrl->flash_mutex);
+	rc = cam_flash_torch_active(fctrl);
+	if (rc <= 0) {
+		if (!rc)
+			rc = -EBUSY;
+		goto unlock;
+	}
+
+	reg.reg_addr = VEUX_TORCH_CURRENT_REG;
+	reg.reg_data = strength;
+	settings.reg_setting = &reg;
+	settings.size = 1;
+	settings.addr_type = CAMERA_SENSOR_I2C_TYPE_BYTE;
+	settings.data_type = CAMERA_SENSOR_I2C_TYPE_BYTE;
+	rc = camera_io_dev_write(&fctrl->io_master_info, &settings);
+unlock:
+	mutex_unlock(&fctrl->flash_mutex);
+	return rc < 0 ? rc : (ssize_t)count;
+}
+
+/* Android ueventd assigns cameraserver ownership and narrows the mode to 0660. */
+static DEVICE_ATTR_RW(torch_strength);
 
 static int32_t cam_flash_driver_cmd(struct cam_flash_ctrl *fctrl,
 		void *arg, struct cam_flash_private_soc *soc_private)
@@ -538,6 +633,20 @@ static int cam_flash_component_bind(struct device *dev,
 	mutex_init(&(fctrl->flash_mutex));
 
 	fctrl->flash_state = CAM_FLASH_STATE_INIT;
+	if (of_property_read_bool(fctrl->of_node,
+		"xiaomi,torch-strength-control")) {
+		int sysfs_rc;
+
+		sysfs_rc = device_create_file(dev, &dev_attr_torch_strength);
+		if (sysfs_rc) {
+			CAM_WARN(CAM_FLASH, "Torch strength sysfs failed: %d",
+				sysfs_rc);
+		} else {
+			fctrl->torch_strength_available = true;
+			/* Reapply ueventd permissions after the attribute exists. */
+			kobject_uevent(&dev->kobj, KOBJ_CHANGE);
+		}
+	}
 	CAM_DBG(CAM_FLASH, "Component bound successfully");
 	return rc;
 
@@ -566,6 +675,10 @@ static void cam_flash_component_unbind(struct device *dev,
 		CAM_ERR(CAM_FLASH, "Flash device is NULL");
 		return;
 	}
+
+	/* Drain sysfs users before shutdown or freeing the controller. */
+	if (fctrl->torch_strength_available)
+		device_remove_file(dev, &dev_attr_torch_strength);
 
 	mutex_lock(&fctrl->flash_mutex);
 	cam_flash_shutdown(fctrl);
