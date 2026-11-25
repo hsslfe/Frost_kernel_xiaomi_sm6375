@@ -1065,15 +1065,18 @@ ssize_t fuse_backing_mmap(struct file *file, struct vm_area_struct *vma)
 	if (WARN_ON(file != vma->vm_file))
 		return -EIO;
 
-	get_file(backing_file);
-	swap(vma->vm_file, backing_file);
-	fput(backing_file);
+	vma->vm_file = get_file(backing_file);
+
 	ret = call_mmap(vma->vm_file, vma);
-	if (ret)
+
+	if (ret) {
+		vma->vm_file = file;
+		fput(backing_file);
 		return ret;
+	}
 
 	if (file->f_flags & O_NOATIME)
-		return ret;
+		goto out;
 
 	if ((!timespec64_equal(&fuse_inode->i_mtime,
 			       &backing_inode->i_mtime) ||
@@ -1083,7 +1086,8 @@ ssize_t fuse_backing_mmap(struct file *file, struct vm_area_struct *vma)
 		fuse_inode->i_ctime = backing_inode->i_ctime;
 	}
 	touch_atime(&file->f_path);
-
+out:
+	fput(file);
 	return ret;
 }
 
