@@ -573,7 +573,10 @@ int batt_get_iio_channel(struct batt_chg *chg,
 	int rc;
 	static bool firstflg = true;
 
-	if(firstflg){
+	if (!chg || READ_ONCE(chg->shutdown_flag))
+		return -ENODEV;
+
+	if (firstflg && chg->cp_ext_iio_chans) {
 		if(is_cp_chan_valid(chg, 0)) {
 			chg->isln8000flg = false;
 			firstflg = false;
@@ -585,11 +588,10 @@ int batt_get_iio_channel(struct batt_chg *chg,
 		}
 	}
 
-	if(chg->shutdown_flag)
-		return -ENODEV;
-
 	switch (type) {
 	case CP_MASTER:
+		if (!chg->cp_ext_iio_chans)
+			return -ENODEV;
 		if (!chg->isln8000flg) {
 			if (!is_cp_chan_valid(chg, channel))
 				return -ENODEV;
@@ -601,6 +603,8 @@ int batt_get_iio_channel(struct batt_chg *chg,
 		}
 		break;
 	case CP_SLAVE:
+		if (!chg->cp_psy_ext_iio_chans)
+			return -ENODEV;
 		if (!chg->isln8000flg) {
 			if (!is_cp_psy_chan_valid(chg, channel))
 				return -ENODEV;
@@ -612,11 +616,15 @@ int batt_get_iio_channel(struct batt_chg *chg,
 		}
 		break;
 	case BMS:
+		if (!chg->gq_ext_iio_chans)
+			return -ENODEV;
 		if (!is_bms_chan_valid(chg, channel))
 			return -ENODEV;
 		iio_chan_list = chg->gq_ext_iio_chans[channel];
 		break;
 	case MAIN:
+		if (!chg->main_chg_ext_iio_chans)
+			return -ENODEV;
 		if (!is_main_chg_chan_valid(chg, channel))
 			return -ENODEV;
 		iio_chan_list = chg->main_chg_ext_iio_chans[channel];
@@ -637,11 +645,13 @@ int batt_set_iio_channel(struct batt_chg *chg,
 	struct iio_channel *iio_chan_list;
 	int rc;
 
-	if(chg->shutdown_flag)
+	if (!chg || READ_ONCE(chg->shutdown_flag))
 		return -ENODEV;
 
 	switch (type) {
 	case CP_MASTER:
+		if (!chg->cp_ext_iio_chans)
+			return -ENODEV;
 		if (!chg->isln8000flg) {
 			if (!is_cp_chan_valid(chg, channel))
 				return -ENODEV;
@@ -653,6 +663,8 @@ int batt_set_iio_channel(struct batt_chg *chg,
 		}
 		break;
 	case CP_SLAVE:
+		if (!chg->cp_psy_ext_iio_chans)
+			return -ENODEV;
 		if (!chg->isln8000flg) {
 			if (!is_cp_psy_chan_valid(chg, channel))
 				return -ENODEV;
@@ -664,11 +676,15 @@ int batt_set_iio_channel(struct batt_chg *chg,
 		}
 		break;
 	case BMS:
+		if (!chg->gq_ext_iio_chans)
+			return -ENODEV;
 		if (!is_bms_chan_valid(chg, channel))
 			return -ENODEV;
 		iio_chan_list = chg->gq_ext_iio_chans[channel];
 		break;
 	case MAIN:
+		if (!chg->main_chg_ext_iio_chans)
+			return -ENODEV;
 		if (!is_main_chg_chan_valid(chg, channel))
 			return -ENODEV;
 		iio_chan_list = chg->main_chg_ext_iio_chans[channel];
