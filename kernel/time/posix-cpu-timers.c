@@ -613,8 +613,10 @@ static void arm_timer(struct k_itimer *timer)
 	else
 		base = p->signal->posix_cputimers.bases + clkidx;
 
-	if (!cpu_timer_enqueue(&base->tqhead, ctmr))
+	if (!cpu_timer_enqueue(&base->tqhead, ctmr)) {
+		rcu_read_unlock();
 		return;
+	}
 
 	/*
 	 * We are the new earliest-expiring POSIX 1.b timer, hence
@@ -629,6 +631,7 @@ static void arm_timer(struct k_itimer *timer)
 		tick_dep_set_task(p, TICK_DEP_BIT_POSIX_TIMER);
 	else
 		tick_dep_set_signal(p->signal, TICK_DEP_BIT_POSIX_TIMER);
+	rcu_read_unlock();
 }
 
 /*
