@@ -46,6 +46,7 @@
  */
 struct gesture_module {
 	atomic_t registered;
+	bool irq_wake_armed;
 	unsigned int kobj_initialized;
 	rwlock_t rwlock;
 	unsigned char gesture_type[GSX_GESTURE_TYPE_LEN];
@@ -265,9 +266,24 @@ exit_gesture_init:
 	return ret;
 }
 
+static void gsx_disarm_irq_wake(struct goodix_ts_core *core_data)
+{
+	int ret;
+
+	if (!gsx_gesture->irq_wake_armed)
+		return;
+
+	ret = disable_irq_wake(core_data->irq);
+	if (ret)
+		ts_err("Failed to disarm gesture wake: %d", ret);
+	else
+		gsx_gesture->irq_wake_armed = false;
+}
+
 static int gsx_gesture_exit(struct goodix_ts_core *core_data,
 		struct goodix_ext_module *module)
 {
+	gsx_disarm_irq_wake(core_data);
 	atomic_set(&gsx_gesture->registered, 0);
 	return 0;
 }
@@ -382,24 +398,38 @@ static int gsx_gesture_before_suspend(struct goodix_ts_core *core_data,
 	if (!core_data->gesture_enable || !hw_ops)
 		return EVT_CONTINUE;
 
-	atomic_set(&core_data->suspended, 1);
 	ret = gsx_enter_gesture_mode(core_data->ts_dev);
-	if (ret != 0)
-		ts_err("failed enter gesture mode");
-	else
-		ts_info("Set IC in gesture mode");
+	if (ret) {
+		ts_err("Failed to enter gesture mode: %d", ret);
+		return EVT_CONTINUE;
+	}
 
-	if (core_data->gesture_enable)
-		enable_irq_wake(core_data->irq);
+	if (!gsx_gesture->irq_wake_armed) {
+		ret = enable_irq_wake(core_data->irq);
+		if (ret) {
+			ts_err("Failed to arm gesture wake: %d", ret);
+			return EVT_CONTINUE;
+		}
+		gsx_gesture->irq_wake_armed = true;
+	}
 
+	atomic_set(&core_data->suspended, 1);
 	return EVT_CANCEL_SUSPEND;
+}
+
+static int gsx_gesture_before_resume(struct goodix_ts_core *core_data,
+		struct goodix_ext_module *module)
+{
+	gsx_disarm_irq_wake(core_data);
+	return EVT_CONTINUE;
 }
 
 static struct goodix_ext_module_funcs gsx_gesture_funcs = {
 	.irq_event = gsx_gesture_ist,
 	.init = gsx_gesture_init,
 	.exit = gsx_gesture_exit,
-	.before_suspend = gsx_gesture_before_suspend
+	.before_suspend = gsx_gesture_before_suspend,
+	.before_resume = gsx_gesture_before_resume,
 };
 #if defined(CONFIG_WT_QGKI)
 static int __init goodix_gsx_gesture_init(void)
