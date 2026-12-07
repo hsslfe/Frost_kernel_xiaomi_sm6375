@@ -192,6 +192,11 @@ static DEFINE_RWLOCK(shrinker_rwlock);
 
 #ifdef CONFIG_MEMCG
 /*
+ * Protect memcg shrinker IDs and maps against concurrent slab reclaim.
+ * The global shrinker list uses shrinker_rwlock separately.
+ */
+static DECLARE_RWSEM(shrinker_rwsem);
+/*
  * We allow subsystems to populate their shrinker-related
  * LRU lists before register_shrinker_prepared() is called
  * for the shrinker, since we don't want to impose
