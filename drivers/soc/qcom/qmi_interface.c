@@ -3,6 +3,7 @@
  * Copyright (C) 2017 Linaro Ltd.
  */
 #include <linux/kernel.h>
+#include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/device.h>
 #include <linux/qrtr.h>
@@ -772,10 +773,8 @@ static ssize_t qmi_send_message(struct qmi_handle *qmi,
 	void *msg;
 	int ret;
 
-	msg = qmi_encode_message(type,
-				 msg_id, &len,
-				 txn->id, ei,
-				 c_struct);
+	msg = qmi_encode_message_kv(type, msg_id, &len, txn->id, ei,
+				    c_struct);
 	if (IS_ERR(msg))
 		return PTR_ERR(msg);
 
@@ -797,7 +796,7 @@ static ssize_t qmi_send_message(struct qmi_handle *qmi,
 	}
 	mutex_unlock(&qmi->sock_lock);
 
-	kfree(msg);
+	kvfree(msg);
 
 	return ret < 0 ? ret : 0;
 }
