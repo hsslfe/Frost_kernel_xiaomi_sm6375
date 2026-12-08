@@ -4,6 +4,7 @@
  * Copyright (C) 2017 Linaro Ltd.
  */
 #include <linux/slab.h>
+#include <linux/mm.h>
 #include <linux/uaccess.h>
 #include <linux/module.h>
 #include <linux/kernel.h>
@@ -734,19 +735,20 @@ static int qmi_decode(struct qmi_elem_info *ei_array, void *out_c_struct,
 }
 
 /**
- * qmi_encode_message() - Encode C structure as QMI encoded message
+ * __qmi_encode_message() - Encode C structure as QMI encoded message
  * @type:	Type of QMI message
  * @msg_id:	Message ID of the message
  * @len:	Passed as max length of the message, updated to actual size
  * @txn_id:	Transaction ID
  * @ei:		QMI message descriptor
  * @c_struct:	Reference to structure to encode
+ * @allow_vmalloc: Whether the caller can release a vmalloc-backed buffer
  *
  * Return: Buffer with encoded message, or negative ERR_PTR() on error
  */
-void *qmi_encode_message(int type, unsigned int msg_id, size_t *len,
-			 unsigned int txn_id, struct qmi_elem_info *ei,
-			 const void *c_struct)
+static void *__qmi_encode_message(int type, unsigned int msg_id, size_t *len,
+				  unsigned int txn_id, struct qmi_elem_info *ei,
+				  const void *c_struct, bool allow_vmalloc)
 {
 	struct qmi_header *hdr;
 	ssize_t msglen = 0;
@@ -763,7 +765,11 @@ void *qmi_encode_message(int type, unsigned int msg_id, size_t *len,
 		}
 	}
 
-	msg = kzalloc(sizeof(*hdr) + *len, GFP_KERNEL);
+	/* Large transport messages need not be physically contiguous. */
+	if (allow_vmalloc)
+		msg = kvzalloc(sizeof(*hdr) + *len, GFP_KERNEL);
+	else
+		msg = kzalloc(sizeof(*hdr) + *len, GFP_KERNEL);
 	if (!msg)
 		return ERR_PTR(-ENOMEM);
 
@@ -771,7 +777,7 @@ void *qmi_encode_message(int type, unsigned int msg_id, size_t *len,
 	if (c_struct) {
 		msglen = qmi_encode(ei, msg + sizeof(*hdr), c_struct, *len, 1);
 		if (msglen < 0) {
-			kfree(msg);
+			kvfree(msg);
 			return ERR_PTR(msglen);
 		}
 	}
@@ -786,7 +792,23 @@ void *qmi_encode_message(int type, unsigned int msg_id, size_t *len,
 
 	return msg;
 }
+void *qmi_encode_message(int type, unsigned int msg_id, size_t *len,
+			 unsigned int txn_id, struct qmi_elem_info *ei,
+			 const void *c_struct)
+{
+	return __qmi_encode_message(type, msg_id, len, txn_id, ei, c_struct,
+				    false);
+}
 EXPORT_SYMBOL(qmi_encode_message);
+
+/* Internal socket transport variant; callers must use kvfree(). */
+void *qmi_encode_message_kv(int type, unsigned int msg_id, size_t *len,
+			    unsigned int txn_id, struct qmi_elem_info *ei,
+			    const void *c_struct)
+{
+	return __qmi_encode_message(type, msg_id, len, txn_id, ei, c_struct,
+				    true);
+}
 
 /**
  * qmi_decode_message() - Decode QMI encoded message to C structure

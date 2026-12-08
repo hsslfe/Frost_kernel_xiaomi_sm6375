@@ -260,6 +260,11 @@ void *qmi_encode_message(int type, unsigned int msg_id, size_t *len,
 			 unsigned int txn_id, struct qmi_elem_info *ei,
 			 const void *c_struct);
 
+/* Internal QMI socket transport helper; release its result with kvfree(). */
+void *qmi_encode_message_kv(int type, unsigned int msg_id, size_t *len,
+			    unsigned int txn_id, struct qmi_elem_info *ei,
+			    const void *c_struct);
+
 int qmi_decode_message(const void *buf, size_t len,
 		       struct qmi_elem_info *ei, void *c_struct);
 
