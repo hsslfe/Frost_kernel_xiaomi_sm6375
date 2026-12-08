@@ -1,0 +1,27 @@
+What:           /sys/devices/platform/soc/5c1b000.qcom,cci0/5c1b000.qcom,cci0:qcom,camera-flash@0/torch_strength
+Date:           November 2026
+Contact:        Xiaomi Veux kernel maintainers
+Description:
+                Optional LM36011 torch current control, enabled only by the
+                xiaomi,torch-strength-control property on the rear flash node.
+
+                Decimal values 1..44 are the raw torch current register codes.
+                The upper limit is the stock HAL code (0x2c), not the IC's
+                electrical maximum. Read returns the current code while the
+                torch is active, or 44 (the Android default) while it is off.
+
+                Write requires a powered, configured/started CCI flash session
+                at slave ID 0x64 with the torch mode bits already enabled by
+                the HAL. Inactive sessions return EBUSY; other slave IDs return
+                EOPNOTSUPP. CCI errors are returned to the caller.
+
+                Writes change only register 0x04 under flash_mutex. They never
+                change mode, power, CCI client parameters, HAL settings lists
+                or driver state. There is no persistent override to leak into
+                later camera sessions. The HAL remains responsible for turning
+                the torch on/off and for flash capture settings.
+
+                The attribute uses standard owner-writable sysfs permissions.
+                Android ueventd grants cameraserver ownership and sets mode
+                0660; apps must use CameraManager. Removing
+                the component drains sysfs operations before freeing its data.

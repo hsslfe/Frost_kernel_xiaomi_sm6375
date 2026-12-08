@@ -52,6 +52,8 @@
 };
 
 &led_flash_rear {
+	/* The HAL owns power and mode; sysfs only adjusts an active LM36011 torch. */
+	xiaomi,torch-strength-control;
 	cam_vio-supply;
 	gpio-no-mux = <0>;
 	pinctrl-names = "cam_default", "cam_suspend";
