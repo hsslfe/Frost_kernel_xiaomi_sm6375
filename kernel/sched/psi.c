@@ -249,13 +249,15 @@ static bool test_state(unsigned int *tasks, enum psi_states state)
 
 static void get_recent_times(struct psi_group *group, int cpu,
 			     enum psi_aggregators aggregator, u32 *times,
-			     u32 *pchanged_states)
+			     u32 *pchanged_states, bool system_avgs_work)
 {
 	struct psi_group_cpu *groupc = per_cpu_ptr(group->pcpu, cpu);
 	u64 now, state_start;
 	enum psi_states s;
 	unsigned int seq;
 	u32 state_mask;
+	bool worker_only = false;
+	bool local_worker = system_avgs_work && get_cpu() == cpu;
 
 	*pchanged_states = 0;
 
@@ -266,7 +268,13 @@ static void get_recent_times(struct psi_group *group, int cpu,
 		memcpy(times, groupc->times, sizeof(groupc->times));
 		state_mask = groupc->state_mask;
 		state_start = groupc->state_start;
+		if (local_worker)
+			worker_only = groupc->tasks[NR_RUNNING] == 1 &&
+				      !groupc->tasks[NR_IOWAIT] &&
+				      !groupc->tasks[NR_MEMSTALL];
 	} while (read_seqcount_retry(per_cpu_ptr(&psi_seq, cpu), seq));
+	if (system_avgs_work)
+		put_cpu();
 
 	/* Calculate state time deltas against the previous snapshot */
 	for (s = 0; s < NR_PSI_STATES; s++) {
@@ -290,6 +298,10 @@ static void get_recent_times(struct psi_group *group, int cpu,
 		if (delta)
 			*pchanged_states |= (1 << s);
 	}
+
+	/* The system averages worker alone must not keep its timer armed. */
+	if (worker_only)
+		*pchanged_states &= ~BIT(PSI_NONIDLE);
 }
 
 static void calc_avgs(unsigned long avg[3], int missed_periods,
@@ -319,6 +331,8 @@ static void collect_percpu_times(struct psi_group *group,
 	u64 deltas[NR_PSI_STATES - 1] = { 0, };
 	unsigned long nonidle_total = 0;
 	u32 changed_states = 0;
+	bool system_avgs_work = group == &psi_system &&
+				aggregator == PSI_AVGS && pchanged_states;
 	int cpu;
 	int s;
 
@@ -336,7 +350,7 @@ static void collect_percpu_times(struct psi_group *group,
 		u32 cpu_changed_states;
 
 		get_recent_times(group, cpu, aggregator, times,
-				&cpu_changed_states);
+				&cpu_changed_states, system_avgs_work);
 		changed_states |= cpu_changed_states;
 
 		nonidle = nsecs_to_jiffies(times[PSI_NONIDLE]);
