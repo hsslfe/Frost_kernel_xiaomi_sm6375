@@ -198,13 +198,6 @@ static inline void update_used_max(struct zram *zram,
 	} while (old_max != cur_max);
 }
 
-static inline void zram_fill_page(void *ptr, unsigned long len,
-					unsigned long value)
-{
-	WARN_ON_ONCE(!IS_ALIGNED(len, sizeof(unsigned long)));
-	memset_l(ptr, value, len / sizeof(unsigned long));
-}
-
 static bool page_same_filled(void *ptr, unsigned long *element)
 {
 	unsigned long *page;
@@ -1251,10 +1244,14 @@ static int __zram_bvec_read(struct zram *zram, struct page *page, u32 index,
 		void *mem;
 
 		value = handle ? zram_get_element(zram, index) : 0;
-		mem = kmap_atomic(page);
-		zram_fill_page(mem, PAGE_SIZE, value);
-		kunmap_atomic(mem);
 		zram_slot_unlock(zram, index);
+
+		mem = kmap_atomic(page);
+		if (value)
+			memset_l(mem, value, PAGE_SIZE / sizeof(value));
+		else
+			clear_page(mem);
+		kunmap_atomic(mem);
 		return 0;
 	}
 
