@@ -176,6 +176,12 @@ __setup("psi=", setup_psi);
 static u64 psi_period __read_mostly;
 
 /* System-level pressure and stall tracking */
+/*
+ * The runqueue lock serializes writers for all groups on this CPU.
+ * Cover the clock read and the entire hierarchy with one sequence so
+ * readers cannot extrapolate a group past an in-flight state change.
+ */
+static DEFINE_PER_CPU(seqcount_t, psi_seq) = SEQCNT_ZERO(psi_seq);
 static DEFINE_PER_CPU(struct psi_group_cpu, system_group_pcpu);
 struct psi_group psi_system = {
 	.pcpu = &system_group_pcpu,
@@ -187,10 +193,6 @@ static void poll_timer_fn(struct timer_list *t);
 
 static void group_init(struct psi_group *group)
 {
-	int cpu;
-
-	for_each_possible_cpu(cpu)
-		seqcount_init(&per_cpu_ptr(group->pcpu, cpu)->seq);
 	group->avg_last_update = sched_clock();
 	group->avg_next_update = group->avg_last_update + psi_period;
 	INIT_DEFERRABLE_WORK(&group->avgs_work, psi_avgs_work);
@@ -259,12 +261,12 @@ static void get_recent_times(struct psi_group *group, int cpu,
 
 	/* Snapshot a coherent view of the CPU state */
 	do {
-		seq = read_seqcount_begin(&groupc->seq);
+		seq = read_seqcount_begin(per_cpu_ptr(&psi_seq, cpu));
 		now = cpu_clock(cpu);
 		memcpy(times, groupc->times, sizeof(groupc->times));
 		state_mask = groupc->state_mask;
 		state_start = groupc->state_start;
-	} while (read_seqcount_retry(&groupc->seq, seq));
+	} while (read_seqcount_retry(per_cpu_ptr(&psi_seq, cpu), seq));
 
 	/* Calculate state time deltas against the previous snapshot */
 	for (s = 0; s < NR_PSI_STATES; s++) {
@@ -732,14 +734,11 @@ static void poll_timer_fn(struct timer_list *t)
 	wake_up_interruptible(&group->poll_wait);
 }
 
-static void record_times(struct psi_group_cpu *groupc, int cpu,
+static void record_times(struct psi_group_cpu *groupc, u64 now,
 			 bool memstall_tick)
 {
-	u32 delta;
-	u64 now;
+	u32 delta = now - groupc->state_start;
 
-	now = cpu_clock(cpu);
-	delta = now - groupc->state_start;
 	groupc->state_start = now;
 
 	if (groupc->state_mask & (1 << PSI_IO_SOME)) {
@@ -779,7 +778,7 @@ static void record_times(struct psi_group_cpu *groupc, int cpu,
 }
 
 static u32 psi_group_change(struct psi_group *group, int cpu,
-			    unsigned int clear, unsigned int set)
+			    unsigned int clear, unsigned int set, u64 now)
 {
 	struct psi_group_cpu *groupc;
 	unsigned int t, m;
@@ -796,9 +795,7 @@ static u32 psi_group_change(struct psi_group *group, int cpu,
 	 * Then we update the task counts according to the state
 	 * change requested through the @clear and @set bits.
 	 */
-	write_seqcount_begin(&groupc->seq);
-
-	record_times(groupc, cpu, false);
+	record_times(groupc, now, false);
 
 	for (t = 0, m = clear; m; m &= ~(1 << t), t++) {
 		if (!(m & (1 << t)))
@@ -823,8 +820,6 @@ static u32 psi_group_change(struct psi_group *group, int cpu,
 			state_mask |= (1 << s);
 	}
 	groupc->state_mask = state_mask;
-
-	write_seqcount_end(&groupc->seq);
 
 	return state_mask;
 }
@@ -859,6 +854,7 @@ void psi_task_change(struct task_struct *task, int clear, int set)
 	struct psi_group *group;
 	bool wake_clock = true;
 	void *iter = NULL;
+	u64 now;
 
 	if (!task->pid)
 		return;
@@ -886,8 +882,10 @@ void psi_task_change(struct task_struct *task, int clear, int set)
 		     wq_worker_last_func(task) == psi_avgs_work))
 		wake_clock = false;
 
+	write_seqcount_begin(per_cpu_ptr(&psi_seq, cpu));
+	now = cpu_clock(cpu);
 	while ((group = iterate_groups(task, &iter))) {
-		u32 state_mask = psi_group_change(group, cpu, clear, set);
+		u32 state_mask = psi_group_change(group, cpu, clear, set, now);
 
 		if (state_mask & group->poll_states)
 			psi_schedule_poll_work(group, 1, false);
@@ -895,21 +893,24 @@ void psi_task_change(struct task_struct *task, int clear, int set)
 		if (wake_clock && !delayed_work_pending(&group->avgs_work))
 			schedule_delayed_work(&group->avgs_work, PSI_FREQ);
 	}
+	write_seqcount_end(per_cpu_ptr(&psi_seq, cpu));
 }
 
 void psi_memstall_tick(struct task_struct *task, int cpu)
 {
 	struct psi_group *group;
 	void *iter = NULL;
+	u64 now;
 
+	write_seqcount_begin(per_cpu_ptr(&psi_seq, cpu));
+	now = cpu_clock(cpu);
 	while ((group = iterate_groups(task, &iter))) {
 		struct psi_group_cpu *groupc;
 
 		groupc = per_cpu_ptr(group->pcpu, cpu);
-		write_seqcount_begin(&groupc->seq);
-		record_times(groupc, cpu, true);
-		write_seqcount_end(&groupc->seq);
+		record_times(groupc, now, true);
 	}
+	write_seqcount_end(per_cpu_ptr(&psi_seq, cpu));
 }
 
 /**
