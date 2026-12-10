@@ -159,12 +159,14 @@ enum fullness_group {
 };
 
 enum zs_stat_type {
+	OBJ_ALLOCATED,
+	OBJ_USED,
+#ifdef CONFIG_ZSMALLOC_STAT
 	CLASS_EMPTY,
 	CLASS_ALMOST_EMPTY,
 	CLASS_ALMOST_FULL,
 	CLASS_FULL,
-	OBJ_ALLOCATED,
-	OBJ_USED,
+#endif
 	NR_ZS_STAT_TYPE,
 };
 
@@ -543,23 +545,20 @@ static int get_size_class_index(int size)
 	return min_t(int, ZS_SIZE_CLASSES - 1, idx);
 }
 
-/* type can be of enum type zs_stat_type or fullness_group */
 static inline void zs_stat_inc(struct size_class *class,
-				int type, unsigned long cnt)
+				enum zs_stat_type type, unsigned long cnt)
 {
 	class->stats.objs[type] += cnt;
 }
 
-/* type can be of enum type zs_stat_type or fullness_group */
 static inline void zs_stat_dec(struct size_class *class,
-				int type, unsigned long cnt)
+				enum zs_stat_type type, unsigned long cnt)
 {
 	class->stats.objs[type] -= cnt;
 }
 
-/* type can be of enum type zs_stat_type or fullness_group */
 static inline unsigned long zs_stat_get(struct size_class *class,
-				int type)
+				enum zs_stat_type type)
 {
 	return class->stats.objs[type];
 }
@@ -719,7 +718,9 @@ static void insert_zspage(struct size_class *class,
 {
 	struct zspage *head;
 
-	zs_stat_inc(class, fullness, 1);
+#ifdef CONFIG_ZSMALLOC_STAT
+	zs_stat_inc(class, CLASS_EMPTY + fullness, 1);
+#endif
 	head = list_first_entry_or_null(&class->fullness_list[fullness],
 					struct zspage, list);
 	/*
@@ -747,7 +748,9 @@ static void remove_zspage(struct size_class *class,
 	VM_BUG_ON(is_zspage_isolated(zspage));
 
 	list_del_init(&zspage->list);
-	zs_stat_dec(class, fullness, 1);
+#ifdef CONFIG_ZSMALLOC_STAT
+	zs_stat_dec(class, CLASS_EMPTY + fullness, 1);
+#endif
 }
 
 /*
