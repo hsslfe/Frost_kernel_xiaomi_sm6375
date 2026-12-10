@@ -3455,31 +3455,32 @@ void f2fs_wait_on_page_writeback(struct page *page,
 	}
 }
 
-void f2fs_wait_on_block_writeback(struct inode *inode, block_t blkaddr)
+void f2fs_wait_on_block_writeback_range(struct inode *inode, block_t blkaddr,
+					block_t len)
 {
 	struct f2fs_sb_info *sbi = F2FS_I_SB(inode);
-	struct page *cpage;
+	block_t i;
 
 	if (!f2fs_post_read_required(inode))
 		return;
 
-	if (!__is_valid_data_blkaddr(blkaddr))
-		return;
+	for (i = 0; i < len; i++) {
+		struct page *cpage;
 
-	cpage = find_lock_page(META_MAPPING(sbi), blkaddr);
-	if (cpage) {
-		f2fs_wait_on_page_writeback(cpage, DATA, true, true);
-		f2fs_put_page(cpage, 1);
+		if (!__is_valid_data_blkaddr(blkaddr + i))
+			continue;
+
+		cpage = find_lock_page(META_MAPPING(sbi), blkaddr + i);
+		if (cpage) {
+			f2fs_wait_on_page_writeback(cpage, DATA, true, true);
+			f2fs_put_page(cpage, 1);
+		}
 	}
 }
 
-void f2fs_wait_on_block_writeback_range(struct inode *inode, block_t blkaddr,
-								block_t len)
+void f2fs_wait_on_block_writeback(struct inode *inode, block_t blkaddr)
 {
-	block_t i;
-
-	for (i = 0; i < len; i++)
-		f2fs_wait_on_block_writeback(inode, blkaddr + i);
+	f2fs_wait_on_block_writeback_range(inode, blkaddr, 1);
 }
 
 static int read_compacted_summaries(struct f2fs_sb_info *sbi)
