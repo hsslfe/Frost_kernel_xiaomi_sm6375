@@ -178,144 +178,38 @@ struct binder_buffer *binder_alloc_prepare_to_free(struct binder_alloc *alloc,
 {
 	struct binder_buffer *buffer;
 
-	mutex_lock(&alloc->mutex);
+	spin_lock(&alloc->lock);
 	buffer = binder_alloc_prepare_to_free_locked(alloc, user_ptr);
-	mutex_unlock(&alloc->mutex);
+	spin_unlock(&alloc->lock);
 	return buffer;
 }
 
-static int binder_update_page_range(struct binder_alloc *alloc, int allocate,
-				    void __user *start, void __user *end)
+/* Only resident pages can be on the LRU. Failed installs leave holes. */
+static void binder_update_page_range(struct binder_alloc *alloc, bool allocate,
+				     void __user *start, void __user *end)
 {
-	void __user *page_addr;
-	unsigned long user_page_addr;
-	struct binder_lru_page *page;
-	struct vm_area_struct *vma = NULL;
-	struct mm_struct *mm = NULL;
-	bool need_mm = false;
-
-	binder_alloc_debug(BINDER_DEBUG_BUFFER_ALLOC,
-		     "%d: %s pages %pK-%pK\n", alloc->pid,
-		     allocate ? "allocate" : "free", start, end);
+	void __user *addr;
 
 	if (end <= start)
-		return 0;
-
+		return;
 	trace_binder_update_page_range(alloc, allocate, start, end);
+	for (addr = start; addr < end; addr += PAGE_SIZE) {
+		size_t index = (addr - alloc->buffer) / PAGE_SIZE;
+		struct binder_lru_page *page = &alloc->pages[index];
 
-	if (allocate == 0)
-		goto free_range;
-
-	for (page_addr = start; page_addr < end; page_addr += PAGE_SIZE) {
-		page = &alloc->pages[(page_addr - alloc->buffer) / PAGE_SIZE];
-		if (!page->page_ptr) {
-			need_mm = true;
-			break;
-		}
-	}
-
-	if (need_mm && mmget_not_zero(alloc->vma_vm_mm))
-		mm = alloc->vma_vm_mm;
-
-	if (mm) {
-		down_write(&mm->mmap_sem);
-		vma = alloc->vma;
-	}
-
-	if (!vma && need_mm) {
-		binder_alloc_debug(BINDER_DEBUG_USER_ERROR,
-				   "%d: binder_alloc_buf failed to map pages in userspace, no vma\n",
-				   alloc->pid);
-		goto err_no_vma;
-	}
-
-	for (page_addr = start; page_addr < end; page_addr += PAGE_SIZE) {
-		int ret;
-		bool on_lru;
-		size_t index;
-
-		index = (page_addr - alloc->buffer) / PAGE_SIZE;
-		page = &alloc->pages[index];
-
-		if (page->page_ptr) {
-			trace_binder_alloc_lru_start(alloc, index);
-
-			on_lru = list_lru_del(&binder_alloc_lru, &page->lru);
-			WARN_ON(!on_lru);
-
-			trace_binder_alloc_lru_end(alloc, index);
+		if (!page->page_ptr)
 			continue;
+		if (allocate) {
+			trace_binder_alloc_lru_start(alloc, index);
+			WARN_ON(!list_lru_del(&binder_alloc_lru, &page->lru));
+			trace_binder_alloc_lru_end(alloc, index);
+		} else {
+			trace_binder_free_lru_start(alloc, index);
+			WARN_ON(!list_lru_add(&binder_alloc_lru, &page->lru));
+			trace_binder_free_lru_end(alloc, index);
 		}
-
-		if (WARN_ON(!vma))
-			goto err_page_ptr_cleared;
-
-		trace_binder_alloc_page_start(alloc, index);
-		page->page_ptr = alloc_page(GFP_KERNEL |
-					    __GFP_HIGHMEM |
-					    __GFP_ZERO);
-		if (!page->page_ptr) {
-			pr_err("%d: binder_alloc_buf failed for page at %pK\n",
-				alloc->pid, page_addr);
-			goto err_alloc_page_failed;
-		}
-		page->alloc = alloc;
-		INIT_LIST_HEAD(&page->lru);
-
-		user_page_addr = (uintptr_t)page_addr;
-		ret = vm_insert_page(vma, user_page_addr, page[0].page_ptr);
-		if (ret) {
-			pr_err("%d: binder_alloc_buf failed to map page at %lx in userspace\n",
-			       alloc->pid, user_page_addr);
-			goto err_vm_insert_page_failed;
-		}
-
-		if (index + 1 > alloc->pages_high)
-			alloc->pages_high = index + 1;
-
-		trace_binder_alloc_page_end(alloc, index);
-		/* vm_insert_page does not seem to increment the refcount */
 	}
-	if (mm) {
-		up_write(&mm->mmap_sem);
-		mmput_async(mm);
-	}
-	return 0;
-
-free_range:
-	for (page_addr = end - PAGE_SIZE; 1; page_addr -= PAGE_SIZE) {
-		bool ret;
-		size_t index;
-
-		index = (page_addr - alloc->buffer) / PAGE_SIZE;
-		page = &alloc->pages[index];
-
-		trace_binder_free_lru_start(alloc, index);
-
-		ret = list_lru_add(&binder_alloc_lru, &page->lru);
-		WARN_ON(!ret);
-
-		trace_binder_free_lru_end(alloc, index);
-		if (page_addr == start)
-			break;
-		continue;
-
-err_vm_insert_page_failed:
-		__free_page(page->page_ptr);
-		page->page_ptr = NULL;
-err_alloc_page_failed:
-err_page_ptr_cleared:
-		if (page_addr == start)
-			break;
-	}
-err_no_vma:
-	if (mm) {
-		up_write(&mm->mmap_sem);
-		mmput_async(mm);
-	}
-	return vma ? -ENOMEM : -ESRCH;
 }
-
 
 static inline void binder_alloc_set_vma(struct binder_alloc *alloc,
 		struct vm_area_struct *vma)
@@ -343,6 +237,70 @@ static inline struct vm_area_struct *binder_alloc_get_vma(
 		vma = alloc->vma;
 	}
 	return vma;
+}
+
+/*
+ * Reserved buffers pin their pages, including partially shared endpoints.
+ * Serialize missing-page installs with each other and with shrinker zaps
+ * using the 5.4 mmap semaphore. Resident buffers need no mmap lock.
+ */
+static int binder_install_pages(struct binder_alloc *alloc,
+				struct binder_buffer *buffer, size_t size)
+{
+	struct mm_struct *mm = alloc->vma_vm_mm;
+	unsigned long start = (unsigned long)buffer->user_data;
+	unsigned long end = PAGE_ALIGN(start + size);
+	unsigned long addr;
+	bool locked = false;
+	int ret = 0;
+
+	for (addr = start & PAGE_MASK; addr < end; addr += PAGE_SIZE) {
+		size_t index = (addr - (unsigned long)alloc->buffer) / PAGE_SIZE;
+		struct binder_lru_page *slot = &alloc->pages[index];
+		struct page *page;
+
+		/* Pair with publication after the user mapping is ready. */
+		if (smp_load_acquire(&slot->page_ptr))
+			continue;
+		if (!locked) {
+			if (!mmget_not_zero(mm))
+				return -ESRCH;
+			down_write(&mm->mmap_sem);
+			locked = true;
+			if (!binder_alloc_get_vma(alloc)) {
+				ret = -ESRCH;
+				break;
+			}
+			if (slot->page_ptr)
+				continue;
+		}
+
+		trace_binder_alloc_page_start(alloc, index);
+		page = alloc_page(GFP_KERNEL | __GFP_HIGHMEM | __GFP_ZERO);
+		if (!page) {
+			ret = -ENOMEM;
+			break;
+		}
+		ret = vm_insert_page(alloc->vma, addr, page);
+		if (ret) {
+			__free_page(page);
+			break;
+		}
+
+		spin_lock(&alloc->lock);
+		slot->alloc = alloc;
+		INIT_LIST_HEAD(&slot->lru);
+		alloc->pages_high = max(alloc->pages_high, index + 1);
+		/* Publish a fully initialized slot to adjacent buffers. */
+		smp_store_release(&slot->page_ptr, page);
+		spin_unlock(&alloc->lock);
+		trace_binder_alloc_page_end(alloc, index);
+	}
+	if (locked) {
+		up_write(&mm->mmap_sem);
+		mmput_async(mm);
+	}
+	return ret;
 }
 
 static bool debug_low_async_space_locked(struct binder_alloc *alloc, int pid)
@@ -394,7 +352,8 @@ static struct binder_buffer *binder_alloc_new_buf_locked(
 				size_t offsets_size,
 				size_t extra_buffers_size,
 				int is_async,
-				int pid)
+				int pid, struct binder_buffer **spare,
+				size_t *reserved)
 {
 	struct rb_node *n = alloc->free_buffers.rb_node;
 	struct binder_buffer *buffer;
@@ -403,7 +362,6 @@ static struct binder_buffer *binder_alloc_new_buf_locked(
 	void __user *has_page_addr;
 	void __user *end_page_addr;
 	size_t size, data_offsets_size;
-	int ret;
 
 	if (!binder_alloc_get_vma(alloc)) {
 		binder_alloc_debug(BINDER_DEBUG_USER_ERROR,
@@ -506,20 +464,13 @@ static struct binder_buffer *binder_alloc_new_buf_locked(
 		(void __user *)PAGE_ALIGN((uintptr_t)buffer->user_data + size);
 	if (end_page_addr > has_page_addr)
 		end_page_addr = has_page_addr;
-	ret = binder_update_page_range(alloc, 1, (void __user *)
+	binder_update_page_range(alloc, 1, (void __user *)
 		PAGE_ALIGN((uintptr_t)buffer->user_data), end_page_addr);
-	if (ret)
-		return ERR_PTR(ret);
-
+	*reserved = size;
 	if (buffer_size != size) {
-		struct binder_buffer *new_buffer;
+		struct binder_buffer *new_buffer = *spare;
 
-		new_buffer = kzalloc(sizeof(*buffer), GFP_KERNEL);
-		if (!new_buffer) {
-			pr_err("%s: %d failed to alloc new buffer struct\n",
-			       __func__, alloc->pid);
-			goto err_alloc_buf_struct_failed;
-		}
+		*spare = NULL;
 		new_buffer->user_data = (u8 __user *)buffer->user_data + size;
 		list_add(&new_buffer->entry, &buffer->entry);
 		new_buffer->free = 1;
@@ -556,12 +507,6 @@ static struct binder_buffer *binder_alloc_new_buf_locked(
 		}
 	}
 	return buffer;
-
-err_alloc_buf_struct_failed:
-	binder_update_page_range(alloc, 0, (void __user *)
-				 PAGE_ALIGN((uintptr_t)buffer->user_data),
-				 end_page_addr);
-	return ERR_PTR(-ENOMEM);
 }
 
 /**
@@ -587,12 +532,29 @@ struct binder_buffer *binder_alloc_new_buf(struct binder_alloc *alloc,
 					   int is_async,
 					   int pid)
 {
-	struct binder_buffer *buffer;
+	struct binder_buffer *buffer, *spare;
+	size_t size;
+	int ret;
 
-	mutex_lock(&alloc->mutex);
+	/* Splitting a free extent must never sleep under the allocator lock. */
+	spare = kzalloc(sizeof(*spare), GFP_KERNEL);
+	if (!spare)
+		return ERR_PTR(-ENOMEM);
+
+	spin_lock(&alloc->lock);
 	buffer = binder_alloc_new_buf_locked(alloc, data_size, offsets_size,
-					     extra_buffers_size, is_async, pid);
-	mutex_unlock(&alloc->mutex);
+					     extra_buffers_size, is_async, pid,
+					     &spare, &size);
+	spin_unlock(&alloc->lock);
+	kfree(spare);
+	if (IS_ERR(buffer))
+		return buffer;
+
+	ret = binder_install_pages(alloc, buffer, size);
+	if (ret) {
+		binder_alloc_free_buf(alloc, buffer);
+		return ERR_PTR(ret);
+	}
 	return buffer;
 }
 
@@ -726,17 +688,17 @@ void binder_alloc_free_buf(struct binder_alloc *alloc,
 	 * We could eliminate the call to binder_alloc_clear_buf()
 	 * from binder_alloc_deferred_release() by moving this to
 	 * binder_free_buf_locked(). However, that could
-	 * increase contention for the alloc mutex if clear_on_free
-	 * is used frequently for large buffers. The mutex is not
+	 * increase contention for the allocator lock if clear_on_free
+	 * is used frequently for large buffers. The lock is not
 	 * needed for correctness here.
 	 */
 	if (buffer->clear_on_free) {
 		binder_alloc_clear_buf(alloc, buffer);
 		buffer->clear_on_free = false;
 	}
-	mutex_lock(&alloc->mutex);
+	spin_lock(&alloc->lock);
 	binder_free_buf_locked(alloc, buffer);
-	mutex_unlock(&alloc->mutex);
+	spin_unlock(&alloc->lock);
 }
 
 /**
@@ -824,7 +786,7 @@ void binder_alloc_deferred_release(struct binder_alloc *alloc)
 	struct binder_buffer *buffer;
 
 	buffers = 0;
-	mutex_lock(&alloc->mutex);
+	mutex_lock(&alloc->reclaim_mutex);
 	BUG_ON(alloc->vma);
 
 	while ((n = rb_first(&alloc->allocated_buffers))) {
@@ -874,7 +836,7 @@ void binder_alloc_deferred_release(struct binder_alloc *alloc)
 		}
 		vfree(alloc->pages);
 	}
-	mutex_unlock(&alloc->mutex);
+	mutex_unlock(&alloc->reclaim_mutex);
 	if (alloc->vma_vm_mm)
 		mmdrop(alloc->vma_vm_mm);
 
@@ -906,11 +868,11 @@ void binder_alloc_print_allocated(struct seq_file *m,
 {
 	struct rb_node *n;
 
-	mutex_lock(&alloc->mutex);
+	spin_lock(&alloc->lock);
 	for (n = rb_first(&alloc->allocated_buffers); n != NULL; n = rb_next(n))
 		print_binder_buffer(m, "  buffer",
 				    rb_entry(n, struct binder_buffer, rb_node));
-	mutex_unlock(&alloc->mutex);
+	spin_unlock(&alloc->lock);
 }
 
 /**
@@ -927,7 +889,7 @@ void binder_alloc_print_pages(struct seq_file *m,
 	int lru = 0;
 	int free = 0;
 
-	mutex_lock(&alloc->mutex);
+	spin_lock(&alloc->lock);
 	/*
 	 * Make sure the binder_alloc is fully initialized, otherwise we might
 	 * read inconsistent state.
@@ -943,7 +905,7 @@ void binder_alloc_print_pages(struct seq_file *m,
 				lru++;
 		}
 	}
-	mutex_unlock(&alloc->mutex);
+	spin_unlock(&alloc->lock);
 	seq_printf(m, "  pages: %d:%d:%d\n", active, lru, free);
 	seq_printf(m, "  pages high watermark: %zu\n", alloc->pages_high);
 }
@@ -959,10 +921,10 @@ int binder_alloc_get_allocated_count(struct binder_alloc *alloc)
 	struct rb_node *n;
 	int count = 0;
 
-	mutex_lock(&alloc->mutex);
+	spin_lock(&alloc->lock);
 	for (n = rb_first(&alloc->allocated_buffers); n != NULL; n = rb_next(n))
 		count++;
-	mutex_unlock(&alloc->mutex);
+	spin_unlock(&alloc->lock);
 	return count;
 }
 
@@ -1000,14 +962,17 @@ enum lru_status binder_alloc_free_page(struct list_head *item,
 						    struct binder_lru_page,
 						    lru);
 	struct binder_alloc *alloc;
+	struct page *victim;
 	uintptr_t page_addr;
 	size_t index;
 	struct vm_area_struct *vma;
 
 	alloc = page->alloc;
-	if (!mutex_trylock(&alloc->mutex))
+	if (!mutex_trylock(&alloc->reclaim_mutex))
 		goto err_get_alloc_mutex_failed;
 
+	if (!spin_trylock(&alloc->lock))
+		goto err_alloc_busy;
 	if (!page->page_ptr)
 		goto err_page_already_freed;
 
@@ -1023,7 +988,11 @@ enum lru_status binder_alloc_free_page(struct list_head *item,
 	if (vma && vma != binder_alloc_get_vma(alloc))
 		goto err_invalid_vma;
 
+	/* New installs must wait for the read-side mmap lock below. */
 	list_lru_isolate(lru, item);
+	victim = page->page_ptr;
+	WRITE_ONCE(page->page_ptr, NULL);
+	spin_unlock(&alloc->lock);
 	spin_unlock(lock);
 
 	if (vma) {
@@ -1038,13 +1007,12 @@ enum lru_status binder_alloc_free_page(struct list_head *item,
 
 	trace_binder_unmap_kernel_start(alloc, index);
 
-	__free_page(page->page_ptr);
-	page->page_ptr = NULL;
+	__free_page(victim);
 
 	trace_binder_unmap_kernel_end(alloc, index);
 
 	spin_lock(lock);
-	mutex_unlock(&alloc->mutex);
+	mutex_unlock(&alloc->reclaim_mutex);
 	return LRU_REMOVED_RETRY;
 
 err_invalid_vma:
@@ -1053,7 +1021,9 @@ err_down_read_mmap_sem_failed:
 	mmput_async(mm);
 err_mmget:
 err_page_already_freed:
-	mutex_unlock(&alloc->mutex);
+	spin_unlock(&alloc->lock);
+err_alloc_busy:
+	mutex_unlock(&alloc->reclaim_mutex);
 err_get_alloc_mutex_failed:
 	return LRU_SKIP;
 }
@@ -1091,7 +1061,8 @@ static struct shrinker binder_shrinker = {
 void binder_alloc_init(struct binder_alloc *alloc)
 {
 	alloc->pid = current->group_leader->pid;
-	mutex_init(&alloc->mutex);
+	spin_lock_init(&alloc->lock);
+	mutex_init(&alloc->reclaim_mutex);
 	INIT_LIST_HEAD(&alloc->buffers);
 }
 

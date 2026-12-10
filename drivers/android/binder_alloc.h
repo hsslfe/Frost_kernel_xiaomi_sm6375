@@ -74,6 +74,8 @@ struct binder_lru_page {
 
 /**
  * struct binder_alloc - per-binder proc state for binder allocator
+ * @lock:               protects buffer trees, lists and page metadata
+ * @reclaim_mutex:      excludes deferred release while reclaim drops the lock
  * @vma:                vm_area_struct passed to mmap_handler
  *                      (invarient after mmap)
  * @tsk:                tid for task that called init for this proc
@@ -99,7 +101,8 @@ struct binder_lru_page {
  * struct binder_buffer objects used to track the user buffers
  */
 struct binder_alloc {
-	struct mutex mutex;
+	spinlock_t lock;
+	struct mutex reclaim_mutex;
 	struct vm_area_struct *vma;
 	struct mm_struct *vma_vm_mm;
 	void __user *buffer;
@@ -158,9 +161,9 @@ binder_alloc_get_free_async_space(struct binder_alloc *alloc)
 {
 	size_t free_async_space;
 
-	mutex_lock(&alloc->mutex);
+	spin_lock(&alloc->lock);
 	free_async_space = alloc->free_async_space;
-	mutex_unlock(&alloc->mutex);
+	spin_unlock(&alloc->lock);
 	return free_async_space;
 }
 
