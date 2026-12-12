@@ -4775,6 +4775,12 @@ int dsi_panel_post_switch(struct dsi_panel *panel)
 	return rc;
 }
 
+/* K6S uses the high-rate command bank for 90 Hz with extended VFP. */
+static inline u8 dsi_panel_bc_rate(u32 fps)
+{
+	return (fps == 90 || fps == 120) ? 120 : 60;
+}
+
 int dsi_panel_enable(struct dsi_panel *panel)
 {
 	int rc = 0;
@@ -4794,7 +4800,7 @@ int dsi_panel_enable(struct dsi_panel *panel)
 		panel->panel_initialized = true;
 
 	panel->dsi_refresh_flag = 60;
-	if (panel->cur_mode->timing.refresh_rate == 120) {
+	if (dsi_panel_bc_rate(panel->cur_mode->timing.refresh_rate) == 120) {
 		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_BC_120HZ);
 		if (unlikely(rc))
 			DSI_ERR("[%s] failed to send DSI_CMD_SET_DISP_BC_120HZ cmd, rc=%d\n",
@@ -4954,7 +4960,7 @@ inline void dsi_set_backlight_control(struct dsi_panel *panel)
 	u8 refresh_rate;
 	enum dsi_cmd_set_type cmd = DSI_CMD_SET_DISP_BC_60HZ;
 
-	if (likely(panel->cur_mode->timing.refresh_rate ==
+	if (likely(dsi_panel_bc_rate(panel->cur_mode->timing.refresh_rate) ==
 		   panel->dsi_refresh_flag))
 		return;
 
@@ -4965,7 +4971,7 @@ inline void dsi_set_backlight_control(struct dsi_panel *panel)
 
 	mutex_lock(&panel->panel_lock);
 
-	refresh_rate = panel->cur_mode->timing.refresh_rate;
+	refresh_rate = dsi_panel_bc_rate(panel->cur_mode->timing.refresh_rate);
 
 	if (refresh_rate == 120)
 		cmd = DSI_CMD_SET_DISP_BC_120HZ;
@@ -4978,7 +4984,7 @@ inline void dsi_set_backlight_control(struct dsi_panel *panel)
 	mutex_unlock(&panel->panel_lock);
 
 	if (likely(!rc))
-		DSI_INFO("refresh_rate = %d\n", refresh_rate);
+		DSI_INFO("backlight control rate = %d\n", refresh_rate);
 	else
 		DSI_ERR("failed to send backlight control cmd %d, rc=%d\n",
 			refresh_rate, rc);
