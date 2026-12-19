@@ -129,8 +129,12 @@ static void sugov_fast_switch(struct sugov_policy *sg_policy, u64 time,
 		return;
 
 	next_freq = cpufreq_driver_fast_switch(policy, next_freq);
-	if (!next_freq)
+	if (!next_freq) {
+		/* Retry the request after the normal rate limit expires. */
+		sg_policy->next_freq = 0;
+		sg_policy->need_freq_update = true;
 		return;
+	}
 
 	policy->cur = next_freq;
 
