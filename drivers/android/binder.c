@@ -2957,7 +2957,9 @@ static int binder_proc_transaction(struct binder_transaction *t,
 		t_outdated->buffer = NULL;
 		buffer->transaction = NULL;
 		trace_binder_transaction_update_buffer_release(buffer);
-		binder_transaction_buffer_release(proc, NULL, buffer, 0, 0);
+		/* The replaced transaction never installed its file descriptors. */
+		binder_release_entire_buffer(proc, NULL, buffer, true);
+		binder_free_txn_fixups(t_outdated);
 		binder_alloc_free_buf(&proc->alloc, buffer);
 		kfree(t_outdated);
 		binder_stats_deleted(BINDER_STAT_TRANSACTION);
@@ -5259,6 +5261,7 @@ static int binder_thread_release(struct binder_proc *proc,
 	struct binder_transaction *t;
 	struct binder_transaction *send_reply = NULL;
 	int active_transactions = 0;
+	bool drained = false;
 	struct binder_transaction *last_t = NULL;
 
 	binder_inner_proc_lock(thread->proc);
@@ -5296,6 +5299,7 @@ static int binder_thread_release(struct binder_proc *proc,
 
 		if (t->to_thread == thread) {
 			thread->proc->outstanding_txns--;
+			drained = !proc->outstanding_txns;
 			t->to_proc = NULL;
 			t->to_thread = NULL;
 			if (t->buffer) {
@@ -5316,6 +5320,10 @@ static int binder_thread_release(struct binder_proc *proc,
 	}
 	/* annotation for sparse, lock not acquired in last iteration above */
 	__release(&t->lock);
+
+	/* Detached transactions bypass the wakeup in binder_free_transaction(). */
+	if (drained && proc->is_frozen)
+		wake_up_interruptible_all(&proc->freeze_wait);
 
 	/*
 	 * If this thread used poll, make sure we remove the waitqueue from any
@@ -5639,7 +5647,7 @@ static int binder_ioctl_freeze(struct binder_freeze_info *info,
 	if (info->timeout_ms > 0)
 		ret = wait_event_interruptible_timeout(
 			target_proc->freeze_wait,
-			(!target_proc->outstanding_txns),
+			!READ_ONCE(target_proc->outstanding_txns),
 			msecs_to_jiffies(info->timeout_ms));
 
 	/* Check pending transactions that wait for reply */
