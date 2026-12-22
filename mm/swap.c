@@ -729,6 +729,8 @@ void lru_add_drain_all(void)
 	/* Keep the generation sample before mutex acquisition. */
 	this_gen = smp_load_acquire(&lru_drain_gen);
 
+	/* Avoid dispatching a worker to our own CPU for pending pages. */
+	lru_add_drain();
 	mutex_lock(&lock);
 	/* A newer drain already covered us while we waited for the lock. */
 	if (unlikely(this_gen != lru_drain_gen))
