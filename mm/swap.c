@@ -710,6 +710,8 @@ void lru_add_drain_all(void)
 {
 	static DEFINE_MUTEX(lock);
 	static struct cpumask has_work;
+	static unsigned int lru_drain_gen;
+	unsigned int this_gen;
 	int cpu;
 
 	/*
@@ -719,7 +721,28 @@ void lru_add_drain_all(void)
 	if (WARN_ON(!mm_percpu_wq))
 		return;
 
+	/*
+	 * Order earlier pagevec stores before sampling the generation.
+	 * A drain starting after this point must see those stores.
+	 */
+	smp_mb();
+	/* Keep the generation sample before mutex acquisition. */
+	this_gen = smp_load_acquire(&lru_drain_gen);
+
 	mutex_lock(&lock);
+	/* A newer drain already covered us while we waited for the lock. */
+	if (unlikely(this_gen != lru_drain_gen))
+		goto done;
+
+	/*
+	 * Publish the generation before reading any CPU's pagevec counts.
+	 * Paired with the barrier before the generation load above, this
+	 * prevents callers from skipping a drain that missed their pages.
+	 */
+	WRITE_ONCE(lru_drain_gen, lru_drain_gen + 1);
+	/* Order publication above against the pagevec loads below. */
+	smp_mb();
+
 	cpumask_clear(&has_work);
 
 	for_each_online_cpu(cpu) {
@@ -733,13 +756,14 @@ void lru_add_drain_all(void)
 		    need_activate_page_drain(cpu)) {
 			INIT_WORK(work, lru_add_drain_per_cpu);
 			queue_work_on(cpu, mm_percpu_wq, work);
-			cpumask_set_cpu(cpu, &has_work);
+			__cpumask_set_cpu(cpu, &has_work);
 		}
 	}
 
 	for_each_cpu(cpu, &has_work)
 		flush_work(&per_cpu(lru_add_drain_work, cpu));
 
+done:
 	mutex_unlock(&lock);
 }
 #else
