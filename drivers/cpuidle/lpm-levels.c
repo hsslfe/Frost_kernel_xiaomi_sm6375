@@ -104,25 +104,28 @@ static int lpm_drm_panel_notify(struct notifier_block *nb,
 		unsigned long val, void *ptr)
 {
 	struct drm_panel_notifier *evdata = ptr;
-	int *blank = evdata->data;
+	bool disable;
 
-	switch (*blank) {
+	if (val != DRM_PANEL_EARLY_EVENT_BLANK || !evdata || !evdata->data)
+		return NOTIFY_DONE;
+
+	switch (*(int *)evdata->data) {
 	case DRM_PANEL_BLANK_UNBLANK:
-		if (val == DRM_PANEL_EARLY_EVENT_BLANK) {
-			sleep_disabled = true;
-			wake_up_all_idle_cpus();
-		}
+		disable = true;
 		break;
 	case DRM_PANEL_BLANK_POWERDOWN:
 	case DRM_PANEL_BLANK_LP:
-		if (val == DRM_PANEL_EARLY_EVENT_BLANK) {
-			sleep_disabled = false;
-			wake_up_all_idle_cpus();
-		}
+		disable = false;
 		break;
 	default:
-		break;
-	};
+		return NOTIFY_DONE;
+	}
+
+	/* Only a change in the idle policy needs a cross-CPU wakeup. */
+	if (READ_ONCE(sleep_disabled) != disable) {
+		WRITE_ONCE(sleep_disabled, disable);
+		wake_up_all_idle_cpus();
+	}
 
 	return NOTIFY_OK;
 }
@@ -169,7 +172,7 @@ static int lpm_cpu_qos_notify(struct notifier_block *nb,
 {
 	int cpu = nb - dev_pm_qos_nb;
 
-	if (sleep_disabled)
+	if (READ_ONCE(sleep_disabled))
 		return NOTIFY_OK;
 
 	preempt_disable();
@@ -208,7 +211,7 @@ static int lpm_online_cpu(unsigned int cpu)
 
 bool lpm_sleep_disabled(void)
 {
-	return sleep_disabled;
+	return READ_ONCE(sleep_disabled);
 }
 EXPORT_SYMBOL(lpm_sleep_disabled);
 
@@ -1386,7 +1389,7 @@ static int lpm_cpuidle_select(struct cpuidle_driver *drv,
 	if (duration < TICK_NSEC)
 		*stop_tick = false;
 
-	if (!cpu || sleep_disabled)
+	if (!cpu || READ_ONCE(sleep_disabled))
 		return 0;
 
 	return cpu_power_select(dev, cpu, ktime_to_us(duration));
@@ -1453,7 +1456,7 @@ static int lpm_cpuidle_enter(struct cpuidle_device *dev,
 	uint64_t start_time = ktime_to_ns(start), end_time;
 	int ret = -EBUSY;
 
-	if (likely(sleep_disabled)) {
+	if (likely(READ_ONCE(sleep_disabled))) {
 		if (!need_resched()) {
 			ret = 0;
 			cpu_do_idle();
