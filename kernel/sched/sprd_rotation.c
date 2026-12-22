@@ -13,12 +13,10 @@ struct rotation_data {
 };
 
 #define ENABLE_DELAY_SEC	60
-/* default enable rotation feature */
-static bool rotation_enable;
-/* default threshold value is 40ms */
-static u64 threshold_time = 40000000;
+/* A negative value defers to the boot timer until userspace writes. */
+static int rotation_enable = -1;
+static u64 threshold_time = 40 * NSEC_PER_MSEC;
 
-/* after system start 30s, start rotation feature.*/
 static struct timer_list rotation_timer;
 
 static DEFINE_PER_CPU(struct rotation_data, rotation_datas);
@@ -138,9 +136,17 @@ static void queue_task_rotation(void)
 
 void check_for_task_rotation(void)
 {
-	if (!READ_ONCE(rotation_enable) || !raw_spin_trylock(&rotation_lock))
+	static atomic_t ticks = ATOMIC_INIT(0);
+
+	if (READ_ONCE(rotation_enable) != 1 || cpumask_empty(&min_cap_cpu_mask))
 		return;
 
+	if (atomic_inc_return(&ticks) <= CONFIG_NR_CPUS / 2)
+		return;
+	if (!raw_spin_trylock(&rotation_lock))
+		return;
+
+	atomic_set(&ticks, 0);
 	queue_task_rotation();
 	raw_spin_unlock(&rotation_lock);
 }
@@ -162,15 +168,15 @@ static void do_rotation_task(struct kthread_work *work)
 
 static void set_rotation_enable(struct timer_list *t)
 {
-	rotation_enable = true;
-	pr_info("start rotation feature\n");
+	if (cmpxchg(&rotation_enable, -1, 1) == -1)
+		pr_info("start rotation feature\n");
 }
 
 /****************sysfs interface***********************/
 static ssize_t show_rd_enable(struct kobject *kobj,
 		struct kobj_attribute *attr, char *buf)
 {
-	return sprintf(buf, "%d\n", rotation_enable);
+	return sprintf(buf, "%d\n", READ_ONCE(rotation_enable) == 1);
 }
 
 static ssize_t store_rd_enable(struct kobject *kobj, struct kobj_attribute *attr,
@@ -183,7 +189,7 @@ static ssize_t store_rd_enable(struct kobject *kobj, struct kobj_attribute *attr
 	if (ret || val < 0 || val > 1)
 		return -EINVAL;
 
-	rotation_enable = !!val;
+	WRITE_ONCE(rotation_enable, val);
 
 	return count;
 }
@@ -234,8 +240,6 @@ static int __init rotation_task_init(void)
 {
 	int ret = 0;
 	int i;
-
-	rotation_enable = false;
 
 	for_each_possible_cpu(i) {
 		struct rotation_data *rd = &per_cpu(rotation_datas, i);
