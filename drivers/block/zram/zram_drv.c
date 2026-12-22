@@ -253,7 +253,7 @@ static ssize_t mem_limit_store(struct device *dev,
 		return -EINVAL;
 
 	down_write(&zram->init_lock);
-	zram->limit_pages = PAGE_ALIGN(limit) >> PAGE_SHIFT;
+	WRITE_ONCE(zram->limit_pages, PAGE_ALIGN(limit) >> PAGE_SHIFT);
 	up_write(&zram->init_lock);
 
 	return len;
@@ -1320,7 +1320,7 @@ static int __zram_bvec_write(struct zram *zram, struct bio_vec *bvec,
 				u32 index, struct bio *bio)
 {
 	int ret = 0;
-	unsigned long alloced_pages;
+	unsigned long alloced_pages, limit_pages;
 	unsigned long handle = 0;
 	unsigned int comp_len = 0;
 	void *src, *dst, *mem;
@@ -1390,7 +1390,9 @@ compress_again:
 	alloced_pages = zs_get_total_pages(zram->mem_pool);
 	update_used_max(zram, alloced_pages);
 
-	if (zram->limit_pages && alloced_pages > zram->limit_pages) {
+	/* mem_limit can change while the write path is running. */
+	limit_pages = READ_ONCE(zram->limit_pages);
+	if (limit_pages && alloced_pages > limit_pages) {
 		zcomp_stream_put(zram->comp);
 		zs_free(zram->mem_pool, handle);
 		return -ENOMEM;
