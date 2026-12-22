@@ -1488,7 +1488,7 @@ static inline void enqueue_task(struct rq *rq, struct task_struct *p, int flags)
 	uclamp_rq_inc(rq, p);
 	p->sched_class->enqueue_task(rq, p, flags);
 #ifdef CONFIG_SPRD_ROTATION_TASK
-	p->last_enqueue_ts = sched_ktime_clock();
+	WRITE_ONCE(p->last_enqueue_ts, sched_ktime_clock());
 #endif
 
 	trace_android_rvh_enqueue_task(rq, p);
@@ -3300,7 +3300,7 @@ void wake_up_new_task(struct task_struct *p)
 	post_init_entity_util_avg(p);
 
 #ifdef CONFIG_SPRD_ROTATION_TASK
-	p->last_enqueue_ts = sched_ktime_clock();
+	WRITE_ONCE(p->last_enqueue_ts, sched_ktime_clock());
 #endif
 	activate_task(rq, p, ENQUEUE_NOCLOCK);
 	trace_sched_wakeup_new(p);

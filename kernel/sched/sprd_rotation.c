@@ -36,105 +36,93 @@ static void queue_task_rotation(void)
 	struct rq *dst_rq, *src_rq;
 	int src_cpu = nr_cpu_ids, dst_cpu = nr_cpu_ids;
 	struct rotation_data *rd = NULL;
-	u64 wc, wait, max_wait = 0;
-	u64 run, max_run = 0;
+	struct task_struct *src = NULL, *dst = NULL;
+	u64 now, max_wait = 0, max_run = 0;
+	u64 threshold = READ_ONCE(threshold_time);
 	cpumask_t big_mask;
-	cpumask_t misfit_mask;
 
 	cpumask_clear(&big_mask);
-	cpumask_clear(&misfit_mask);
-
 	for_each_cpu_not(i, &min_cap_cpu_mask) {
-		/* Rotation is in progress for this CPU */
-		if (is_reserved(i))
+		if (!cpu_active(i) || is_reserved(i))
 			continue;
 
-		/* Check if upmigration to any big CPU is possible
-		 * In this case, there is no need for rotation */
+		/* Prefer normal upmigration if a big CPU has spare capacity. */
 		if (!cpu_overutilized(i))
 			return;
-
 		cpumask_set_cpu(i, &big_mask);
 	}
 
 	if (cpumask_empty(&big_mask))
 		return;
 
-	for_each_cpu(i, &min_cap_cpu_mask) {
-		struct task_struct *curr_task;
+	now = sched_ktime_clock();
+	for_each_cpu_and(i, &min_cap_cpu_mask, cpu_active_mask) {
+		struct task_struct *task;
+		u64 start;
 
 		if (is_reserved(i))
 			continue;
 
-		curr_task = cpu_rq(i)->curr;
-
-		if (curr_task->sched_class != &fair_sched_class)
+		task = READ_ONCE(cpu_rq(i)->curr);
+		if (READ_ONCE(task->sched_class) != &fair_sched_class ||
+		    READ_ONCE(task->state) != TASK_RUNNING ||
+		    fits_capacity(task_util_est(task), capacity_of(i)))
 			continue;
 
-		if (curr_task->state == TASK_RUNNING &&
-		    !fits_capacity(task_util_est(curr_task), capacity_of(i)))
-			cpumask_set_cpu(i, &misfit_mask);
-	}
-
-	if (cpumask_empty(&misfit_mask))
-		return;
-
-	wc = sched_ktime_clock();
-	for_each_cpu(i, &misfit_mask) {
-		struct task_struct *curr_task = cpu_rq(i)->curr;
-
-		wait = wc - curr_task->last_enqueue_ts;
-		if (wait > max_wait) {
-			max_wait = wait;
+		start = READ_ONCE(task->last_enqueue_ts);
+		if (start < now && now - start > max_wait) {
+			max_wait = now - start;
 			src_cpu = i;
+			src = task;
 		}
 	}
+
+	if (!src)
+		return;
 
 	for_each_cpu(i, &big_mask) {
 		struct rq *rq = cpu_rq(i);
+		struct task_struct *task = READ_ONCE(rq->curr);
+		u64 start;
 
-		if (rq->curr->sched_class != &fair_sched_class)
+		if (READ_ONCE(task->sched_class) != &fair_sched_class ||
+		    READ_ONCE(rq->nr_running) != 1)
 			continue;
 
-		if (rq->nr_running > 1)
-			continue;
-
-		run = wc - rq->curr->last_enqueue_ts;
-
-		if (run < threshold_time)
-			continue;
-
-		if (run > max_run) {
-			max_run = run;
+		start = READ_ONCE(task->last_enqueue_ts);
+		if (start < now && now - start >= threshold &&
+		    now - start > max_run) {
+			max_run = now - start;
 			dst_cpu = i;
+			dst = task;
 		}
 	}
 
-	if (dst_cpu == nr_cpu_ids)
+	if (!dst || src_cpu == dst_cpu)
 		return;
 
 	src_rq = cpu_rq(src_cpu);
 	dst_rq = cpu_rq(dst_cpu);
-
 	double_rq_lock(src_rq, dst_rq);
-	if (!src_rq->active_balance && !dst_rq->active_balance) {
-		if (!cpumask_test_cpu(dst_cpu, src_rq->curr->cpus_ptr) ||
-		    !cpumask_test_cpu(src_cpu, dst_rq->curr->cpus_ptr)) {
-			double_rq_unlock(src_rq, dst_rq);
-			return;
-		}
-
-		get_task_struct(src_rq->curr);
-		get_task_struct(dst_rq->curr);
-
+	/* The lockless scan is only a hint. Recheck before taking refs. */
+	if (src_rq->curr == src && dst_rq->curr == dst &&
+	    cpu_active(src_cpu) && cpu_active(dst_cpu) &&
+	    !src_rq->active_balance && !dst_rq->active_balance &&
+	    src->sched_class == &fair_sched_class &&
+	    dst->sched_class == &fair_sched_class &&
+	    src->state == TASK_RUNNING && dst->state == TASK_RUNNING &&
+	    dst_rq->nr_running == 1 && dst->last_enqueue_ts <= now &&
+	    now - dst->last_enqueue_ts >= threshold &&
+	    !fits_capacity(task_util_est(src), capacity_of(src_cpu)) &&
+	    cpumask_test_cpu(dst_cpu, src->cpus_ptr) &&
+	    cpumask_test_cpu(src_cpu, dst->cpus_ptr)) {
+		get_task_struct(src);
+		get_task_struct(dst);
 		mark_reserved(src_cpu);
 		mark_reserved(dst_cpu);
-
 		rd = &per_cpu(rotation_datas, src_cpu);
-
-		rd->src_task = src_rq->curr;
-		rd->dst_task = dst_rq->curr;
-
+		rd->src_task = src;
+		rd->dst_task = dst;
 		rd->src_cpu = src_cpu;
 		rd->dst_cpu = dst_cpu;
 	}
@@ -203,7 +191,7 @@ static ssize_t store_rd_enable(struct kobject *kobj, struct kobj_attribute *attr
 static ssize_t show_rd_threshold(struct kobject *kobj,
 		struct kobj_attribute *attr, char *buf)
 {
-	u64 threshold_ms = threshold_time;
+	u64 threshold_ms = READ_ONCE(threshold_time);
 
 	do_div(threshold_ms, 1000000);
 	return sprintf(buf, "%llums\n", threshold_ms);
@@ -220,7 +208,7 @@ static ssize_t store_rd_threshold(struct kobject *kobj, struct kobj_attribute *a
 		return -EINVAL;
 
 	/*value is ms unit*/
-	threshold_time = val * 1000000;
+	WRITE_ONCE(threshold_time, val * NSEC_PER_MSEC);
 
 	return count;
 }
