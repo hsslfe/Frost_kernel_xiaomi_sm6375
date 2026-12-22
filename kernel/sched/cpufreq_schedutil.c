@@ -393,9 +393,8 @@ static void sugov_iowait_boost(struct sugov_cpu *sg_cpu, u64 time,
 			       unsigned int flags)
 {
 	struct sugov_policy *sg_policy = sg_cpu->sg_policy;
-	bool set_iowait_boost = sg_policy->tunables->iowait_boost_enable ?
-					flags & SCHED_CPUFREQ_IOWAIT :
-					false;
+	bool set_iowait_boost = (flags & SCHED_CPUFREQ_IOWAIT) &&
+		READ_ONCE(sg_policy->tunables->iowait_boost_enable);
 
 	/* Reset boost if the CPU appears to have been idle enough */
 	if (sg_cpu->iowait_boost &&
@@ -449,6 +448,13 @@ static unsigned long sugov_iowait_apply(struct sugov_cpu *sg_cpu, u64 time,
 	/* No boost currently required */
 	if (!sg_cpu->iowait_boost)
 		return util;
+
+	/* A shared policy may still have boosts pending on other CPUs. */
+	if (!READ_ONCE(sg_cpu->sg_policy->tunables->iowait_boost_enable)) {
+		sg_cpu->iowait_boost = 0;
+		sg_cpu->iowait_boost_pending = false;
+		return util;
+	}
 
 	/* Reset boost if the CPU appears to have been idle enough */
 	if (sugov_iowait_reset(sg_cpu, time, false))
@@ -644,7 +650,7 @@ static ssize_t iowait_boost_enable_show(struct gov_attr_set *attr_set,
 					char *buf)
 {
 	struct sugov_tunables *tunables = to_sugov_tunables(attr_set);
-	return sprintf(buf, "%u\n", tunables->iowait_boost_enable);
+	return sprintf(buf, "%u\n", READ_ONCE(tunables->iowait_boost_enable));
 }
 
 static ssize_t iowait_boost_enable_store(struct gov_attr_set *attr_set,
@@ -655,7 +661,7 @@ static ssize_t iowait_boost_enable_store(struct gov_attr_set *attr_set,
 	if (kstrtobool(buf, &enable))
 		return -EINVAL;
 
-	tunables->iowait_boost_enable = enable;
+	WRITE_ONCE(tunables->iowait_boost_enable, enable);
 	return count;
 }
 
