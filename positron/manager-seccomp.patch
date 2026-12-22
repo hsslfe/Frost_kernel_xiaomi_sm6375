@@ -1,0 +1,23 @@
+diff --git a/kernel/hook/setuid_hook.c b/kernel/hook/setuid_hook.c
+index 3dddf9374059c9338b95a0536d84c5c070dd5d7c..fa766df2a176556100a3403bfe86dcfb7890ce3a 100644
+--- a/kernel/hook/setuid_hook.c
++++ b/kernel/hook/setuid_hook.c
+@@ -33,14 +33,10 @@ int ksu_handle_setresuid(uid_t old_uid, uid_t new_uid)
+     pr_info("handle_setresuid from %d to %d\n", old_uid, new_uid);
+ 
+     if (unlikely(is_uid_manager(new_uid))) {
+-
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+-        if (current->seccomp.mode == SECCOMP_MODE_FILTER && current->seccomp.filter) {
+-            ksu_seccomp_allow_cache(current->seccomp.filter, __NR_reboot);
+-        }
+-#else
+-		disable_seccomp();
+-#endif
++        /*
++         * Keep Android's inherited seccomp filter intact for Manager.
++         * Its native client uses the driver descriptor installed below.
++         */
+ 
+ #ifdef KSU_KPROBES_HOOK
+         ksu_set_task_tracepoint_flag(current);

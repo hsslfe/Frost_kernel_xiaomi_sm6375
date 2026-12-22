@@ -1,0 +1,332 @@
+diff --git a/kernel/manager/throne_tracker.c b/kernel/manager/throne_tracker.c
+index a58ef960854b958bdbb03e018f2629f6deddc2c2..8ab688471be1d6504d72742344f4aba26954283f 100644
+--- a/kernel/manager/throne_tracker.c
++++ b/kernel/manager/throne_tracker.c
+@@ -6,6 +6,7 @@
+ #include <linux/fs.h>
+ #include <linux/list.h>
+ #include <linux/slab.h>
++#include <linux/sched.h>
+ #include <linux/string.h>
+ #include <linux/types.h>
+ #include <linux/version.h>
+@@ -22,7 +23,6 @@ uid_t ksu_manager_appid = KSU_INVALID_APPID;
+ 
+ #define DATA_PATH_LEN 384 // 384 is enough for /data/app/<package>/base.apk
+ 
+-static char cached_manager_apk_path[DATA_PATH_LEN];
+ static char manager_pkg[KSU_MAX_PACKAGE_NAME];
+ 
+ #define SYSTEM_PACKAGES_LIST_PATH "/data/system/packages.list"
+@@ -129,7 +129,8 @@ FILLDIR_RETURN_TYPE my_actor(struct dir_context *ctx, const char *name,
+ 		container_of(ctx, struct my_dir_context, ctx);
+ 	char dirpath[DATA_PATH_LEN];
+ 
+-	if (!strncmp(name, "..", namelen) || !strncmp(name, ".", namelen))
++	if (namelen <= 0 || (namelen == 1 && name[0] == '.') ||
++	    (namelen == 2 && !memcmp(name, "..", 2)))
+ 		return FILLDIR_ACTOR_CONTINUE; // Skip "." and ".."
+ 
+ 	if (d_type == DT_DIR && namelen >= 8 && !strncmp(name, "vmdl", 4) &&
+@@ -158,8 +159,7 @@ FILLDIR_RETURN_TYPE my_actor(struct dir_context *ctx, const char *name,
+ 	} else {
+ 		if ((namelen == 8) && (strncmp(name, "base.apk", namelen) == 0)) {
+ 			if (maybe_manager_apk_dir(my_ctx->parent_dir)) {
+-				snprintf((char *)my_ctx->private_data, DATA_PATH_LEN, "%s/%.*s", my_ctx->parent_dir, namelen, name);
+-				strcpy(cached_manager_apk_path, (char *)my_ctx->private_data);
++				strscpy(my_ctx->private_data, dirpath, DATA_PATH_LEN);
+ 			}
+ 			return FILLDIR_ACTOR_STOP;
+ 		}
+@@ -202,7 +202,7 @@ void search_manager(const char *path, int depth, struct list_head *uid_data)
+ 										.parent_dir = pos->dirpath,
+ 										.private_data = candidate_path,
+ 										.depth = pos->depth };
+-			struct file *file = ksu_filp_open_nonotify(pos->dirpath, O_RDONLY | O_NOFOLLOW | O_NOATIME);
++			struct file *file = ksu_filp_open_nonotify(pos->dirpath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NOATIME);
+ 			if (IS_ERR(file)) {
+ 				pr_err("Failed to open directory: %s, err: %ld\n",
+ 					pos->dirpath, PTR_ERR(file));
+@@ -230,10 +230,11 @@ void search_manager(const char *path, int depth, struct list_head *uid_data)
+ 			}
+ 
+ 			candidate_path[0] = 0;
+-			iterate_dir(file, &ctx.ctx);
++			int scan_err = iterate_dir(file, &ctx.ctx);
+ 			filp_close(file, NULL);
+ 
+-			if (!candidate_path[0])
++			/* On 5.4 our actor uses -EINVAL to stop after base.apk. */
++			if (!candidate_path[0] || (scan_err < 0 && scan_err != -EINVAL))
+ 				goto skip_iterate;
+ 
+ 			bool is_manager = is_manager_apk(candidate_path);
+@@ -277,11 +278,124 @@ static bool is_uid_exist(uid_t uid, char *package, void *data)
+ 	return exist;
+ }
+ 
++/*
++ * Android 16 Settings writes package, UID and additional metadata per line.
++ * Keep only the first two fields. Never interpret an incomplete snapshot
++ * as a list of packages removed from this device.
++ */
++static int read_package_snapshot(struct file *fp, struct list_head *entries)
++{
++	char *block;
++	char prefix[KSU_MAX_PACKAGE_NAME + 12];
++	size_t used = 0, i;
++	unsigned int spaces = 0;
++	bool metadata = false;
++	loff_t pos = 0;
++	loff_t size = i_size_read(file_inode(fp));
++	ssize_t count;
++	int ret = -EINVAL;
++
++	if (size <= 0)
++		return -ENODATA;
++	block = kmalloc(4096, GFP_KERNEL);
++	if (!block)
++		return -ENOMEM;
++
++	/* Bound a read even if a writer grows the file underneath us. */
++	while ((count = kernel_read(fp, block, 4096, &pos)) > 0) {
++		if (pos > size) {
++			ret = -EAGAIN;
++			goto finish;
++		}
++		for (i = 0; i < count; ++i) {
++			char ch = block[i];
++			struct uid_data *entry;
++			char *uid;
++			u32 id;
++
++			if (!ch || ch == '\r')
++				goto finish;
++			if (ch != '\n') {
++				if (spaces == 2) {
++					if (ch != ' ')
++						metadata = true;
++					continue;
++				}
++				if (spaces == 1 && ch != ' ' && (ch < '0' || ch > '9'))
++					goto finish;
++				if (!spaces && (unsigned char)ch < ' ')
++					goto finish;
++				if (ch == ' ') {
++					if (!used || prefix[used - 1] == ' ')
++						goto finish;
++					if (++spaces == 2)
++						continue;
++				}
++				if (used == sizeof(prefix) - 1)
++					goto finish;
++				prefix[used++] = ch;
++				continue;
++			}
++
++			if (spaces != 2 || !metadata)
++				goto finish;
++			prefix[used] = '\0';
++			uid = strchr(prefix, ' ');
++			if (!uid || uid - prefix >= KSU_MAX_PACKAGE_NAME)
++				goto finish;
++			*uid++ = '\0';
++			if (kstrtou32(uid, 10, &id) || id == (u32)-1)
++				goto finish;
++			entry = kzalloc(sizeof(*entry), GFP_KERNEL);
++			if (!entry) {
++				ret = -ENOMEM;
++				goto finish;
++			}
++			entry->uid = id;
++			strscpy(entry->package, prefix, sizeof(entry->package));
++			list_add_tail(&entry->list, entries);
++			used = 0;
++			spaces = 0;
++			metadata = false;
++		}
++		cond_resched();
++	}
++	if (count < 0)
++		ret = count;
++	else if (used || list_empty(entries) || pos != size ||
++		 i_size_read(file_inode(fp)) != size)
++		ret = -EIO;
++	else
++		ret = 0;
++finish:
++	kfree(block);
++	return ret;
++}
++
++/*
++ * PackageManager commits a temporary file by rename. The old descriptor
++ * remains readable even if it is no longer the current package list.
++ * Compare while the descriptor still pins the old inode. A later rename
++ * can still race this check and is handled by the package observer.
++ */
++static int check_package_source(struct file *fp)
++{
++	struct path path;
++	int ret = kern_path(SYSTEM_PACKAGES_LIST_PATH, LOOKUP_FOLLOW, &path);
++
++	if (ret)
++		return ret;
++	if (d_inode(path.dentry) != file_inode(fp))
++		ret = -EAGAIN;
++	path_put(&path);
++	return ret;
++}
++
+ void track_throne(bool prune_only)
+ {
+ 	mutex_lock(&throne_tracker_mutex);
+ 	const struct cred *old_cred = override_creds(ksu_cred);
+-	struct file *fp = filp_open(SYSTEM_PACKAGES_LIST_PATH, O_RDONLY, 0);
++	struct file *fp = filp_open(SYSTEM_PACKAGES_LIST_PATH, O_RDONLY | O_NOFOLLOW | O_NONBLOCK, 0);
+ 	if (IS_ERR(fp)) {
+ 		pr_err("%s: open " SYSTEM_PACKAGES_LIST_PATH " failed: %ld\n", __func__,
+ 			PTR_ERR(fp));
+@@ -291,56 +405,20 @@ void track_throne(bool prune_only)
+ 	struct list_head uid_list;
+ 	INIT_LIST_HEAD(&uid_list);
+ 
+-	char chr = 0;
+-	loff_t pos = 0;
+-	loff_t line_start = 0;
+-	char buf[KSU_MAX_PACKAGE_NAME];
+-	for (;;) {
+-		ssize_t count = kernel_read(fp, &chr, sizeof(chr), &pos);
+-		if (count != sizeof(chr))
+-			break;
+-		if (chr != '\n')
+-			continue;
+-
+-		count = kernel_read(fp, buf, sizeof(buf) - 1, &line_start);
+-		if (count <= 0) {
+-			break;
+-		}
+-		buf[count] = '\0';
++	struct uid_data *np, *n;
++	int err = -EINVAL;
+ 
+-		struct uid_data *data = kzalloc(sizeof(struct uid_data), GFP_KERNEL);
+-		if (!data) {
+-			filp_close(fp, 0);
+-			goto out;
+-		}
++	if (S_ISREG(file_inode(fp)->i_mode))
++		err = read_package_snapshot(fp, &uid_list);
+ 
+-		char *tmp = buf;
+-		const char *delim = " ";
+-		char *package = strsep(&tmp, delim);
+-		char *uid = strsep(&tmp, delim);
+-		if (!uid || !package) {
+-			kfree(data);
+-			pr_err("update_uid: package or uid is NULL!\n");
+-			break;
+-		}
++	if (!err)
++		err = check_package_source(fp);
+ 
+-		u32 res;
+-		if (kstrtou32(uid, 10, &res)) {
+-			kfree(data);
+-			pr_err("update_uid: uid parse err\n");
+-			break;
+-		}
+-		data->uid = res;
+-		strscpy(data->package, package, sizeof(data->package));
+-		list_add_tail(&data->list, &uid_list);
+-		// reset line start
+-		line_start = pos;
+-	}
+ 	filp_close(fp, 0);
+-
+-	// now update uid list
+-	struct uid_data *np;
+-	struct uid_data *n;
++	if (err) {
++		pr_warn_ratelimited("incomplete packages.list, skipping update (%d)\n", err);
++		goto out;
++	}
+ 
+ 	if (prune_only)
+ 		goto prune;
+@@ -363,7 +441,6 @@ void track_throne(bool prune_only)
+ 	}
+ 
+ 	if (manager_package_uid == KSU_INVALID_APPID) {
+-		cached_manager_apk_path[0] = 0;
+ 		if (ksu_is_manager_appid_valid()) {
+ 			pr_info("manager is uninstalled, invalidate it!\n");
+ 			ksu_invalidate_manager_uid();
+@@ -379,7 +456,6 @@ void track_throne(bool prune_only)
+ 		} else if (unlikely(np->uid != ksu_get_manager_appid())) {
+ 			// this should not happen in normal android system
+ 			pr_info("manager uid changed, invalidate it!\n");
+-			cached_manager_apk_path[0] = 0;
+ 			ksu_invalidate_manager_uid();
+ 			need_rescan = true;
+ 		} else {
+@@ -389,19 +465,7 @@ void track_throne(bool prune_only)
+ 	}
+ 
+ 	if (need_rescan) {
+-		// If the apk path still exists, the verification result won't be changed
+-		if (cached_manager_apk_path[0]) {
+-			struct path p;
+-			int ret = kern_path(cached_manager_apk_path, 0, &p);
+-			if (ret == 0) {
+-				// skip search
+-				pr_info("manager apk path unchanged, skip search!\n");
+-				path_put(&p);
+-				goto prune;
+-			} else if (ret != -ENOENT) {
+-				pr_err("stat cached manager path failed: %d (path=%s)\n", ret, cached_manager_apk_path);
+-			}
+-		}
++		/* A path alone does not authenticate the current APK. */
+ #ifdef KSU_MANAGER_PACKAGE
+ 		pr_info("Searching manager " KSU_MANAGER_PACKAGE "...\n");
+ #else
+diff --git a/kernel/runtime/boot_event.c b/kernel/runtime/boot_event.c
+index ee7c88a272df7c4b17929a4e0f517e16325c0ac4..d695310508eadd0a9ebb212b21821e8ce578cc78 100644
+--- a/kernel/runtime/boot_event.c
++++ b/kernel/runtime/boot_event.c
+@@ -1,3 +1,4 @@
++#include <linux/atomic.h>
+ #include <linux/err.h>
+ #include <linux/fs.h>
+ #include <linux/namei.h>
+@@ -56,12 +57,12 @@ extern void ksu_avc_spoof_late_init();
+ 
+ void on_post_fs_data(void)
+ {
+-	static bool done = false;
+-	if (done) {
++	static atomic_t started = ATOMIC_INIT(0);
++
++	if (atomic_cmpxchg(&started, 0, 1)) {
+ 		pr_info("on_post_fs_data already done\n");
+ 		return;
+ 	}
+-	done = true;
+ 	pr_info("on_post_fs_data!\n");
+ 
+ 	ksu_load_allow_list();
+@@ -106,6 +107,13 @@ void on_module_mounted(void)
+ 
+ void on_boot_completed(void)
+ {
++    static atomic_t started = ATOMIC_INIT(0);
++
++    if (atomic_cmpxchg(&started, 0, 1))
++        return;
++    /* R4 serializes setup and only retries watches missing at post-fs-data. */
++    if (ksu_observer_init())
++        pr_warn("package observer unavailable at boot completion\n");
+     ksu_boot_completed = true;
+     pr_info("on_boot_completed!\n");
+     track_throne(true);

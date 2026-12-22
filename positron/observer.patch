@@ -1,0 +1,158 @@
+diff --git a/kernel/manager/pkg_observer.c b/kernel/manager/pkg_observer.c
+index ac385a49fd3497650e1cc2bb1560523578d286d9..3a22e1b8f4cae68f0c59592d22810aa6b5992604 100644
+--- a/kernel/manager/pkg_observer.c
++++ b/kernel/manager/pkg_observer.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: GPL-2.0
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/fs.h>
+ #include <linux/namei.h>
+ #include <linux/fsnotify_backend.h>
+@@ -24,6 +25,7 @@ struct watch_dir {
+ 	struct fsnotify_mark *mark;
+ };
+ 
++static DEFINE_MUTEX(observer_lock);
+ static struct fsnotify_group *g;
+ 
+ /*
+@@ -89,21 +91,21 @@ static KSU_DECL_FSNOTIFY_OPS(ksu_handle_inode_event)
+ 	return 0;
+ }
+ 
++/* fsnotify_final_mark_destroy() calls this for unattached marks too. */
++static void m_free(struct fsnotify_mark *m)
++{
++	kfree(m);
++}
++
+ static const struct fsnotify_ops ksu_ops = {
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 9, 0)
+ 	.handle_inode_event = ksu_handle_inode_event,
+ #else
+ 	.handle_event = ksu_handle_inode_event,
+ #endif
++	.free_mark = m_free,
+ };
+ 
+-static void __maybe_unused m_free(struct fsnotify_mark *m)
+-{
+-	if (m) {
+-		kfree(m);
+-	}
+-}
+-
+ static int add_mark_on_inode(struct inode *inode, u32 mask,
+ 			     struct fsnotify_mark **out)
+ {
+@@ -130,7 +132,7 @@ static int add_mark_on_inode(struct inode *inode, u32 mask,
+ 
+ 	if (ret) {
+ 		fsnotify_put_mark(m);
+-		return -EINVAL;
++		return ret;
+ 	}
+ 	*out = m;
+ 	return 0;
+@@ -138,22 +140,33 @@ static int add_mark_on_inode(struct inode *inode, u32 mask,
+ 
+ static int watch_one_dir(struct watch_dir *wd)
+ {
+-	int ret = kern_path(wd->path, LOOKUP_FOLLOW, &wd->kpath);
++	struct path path;
++	struct inode *inode;
++	struct fsnotify_mark *mark;
++	int ret;
++
++	if (wd->mark)
++		return 0;
++
++	ret = kern_path(wd->path, LOOKUP_FOLLOW, &path);
+ 	if (ret) {
+ 		pr_info("path not ready: %s (%d)\n", wd->path, ret);
+ 		return ret;
+ 	}
+-	wd->inode = d_inode(wd->kpath.dentry);
+-	ihold(wd->inode);
+-
+-	ret = add_mark_on_inode(wd->inode, wd->mask, &wd->mark);
++	inode = d_inode(path.dentry);
++	ihold(inode);
++	ret = add_mark_on_inode(inode, wd->mask, &mark);
+ 	if (ret) {
+ 		pr_err("Add mark failed for %s (%d)\n", wd->path, ret);
+-		path_put(&wd->kpath);
+-		iput(wd->inode);
+-		wd->inode = NULL;
++		iput(inode);
++		path_put(&path);
+ 		return ret;
+ 	}
++
++	/* Only publish references once all three have been acquired. */
++	wd->kpath = path;
++	wd->inode = inode;
++	wd->mark = mark;
+ 	pr_info("watching %s\n", wd->path);
+ 	return 0;
+ }
+@@ -182,26 +195,42 @@ static struct watch_dir g_adb_watch = { .path = "/data/adb",
+ 
+ int ksu_observer_init(void)
+ {
+-	int ret = 0;
+-
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0)
+-	g = fsnotify_alloc_group(&ksu_ops, 0);
+-#else
+-	g = fsnotify_alloc_group(&ksu_ops);
+-#endif
+-	if (IS_ERR(g))
+-		return PTR_ERR(g);
++	int ret, adb_ret;
++
++	mutex_lock(&observer_lock);
++	if (!g) {
++		g = fsnotify_alloc_group(&ksu_ops);
++		if (IS_ERR(g)) {
++			ret = PTR_ERR(g);
++			g = NULL;
++			goto out;
++		}
++	}
+ 
++	/* A repeated initialization only retries missing watches. */
+ 	ret = watch_one_dir(&g_watch);
+-	watch_one_dir(&g_adb_watch);
+-	pr_info("observer init done\n");
+-	return 0;
++	adb_ret = watch_one_dir(&g_adb_watch);
++	if (ret && adb_ret) {
++		fsnotify_destroy_group(g);
++		g = NULL;
++	}
++	if (ret || adb_ret)
++		pr_warn("observer incomplete (system=%d, adb=%d)\n", ret, adb_ret);
++	else
++		pr_info("observer init done\n");
++out:
++	mutex_unlock(&observer_lock);
++	return ret;
+ }
+ 
+ void __exit ksu_observer_exit(void)
+ {
+-	unwatch_one_dir(&g_adb_watch);
+-	unwatch_one_dir(&g_watch);
+-	fsnotify_put_group(g);
+-	pr_info("observer exit done\n");
++	mutex_lock(&observer_lock);
++	if (g) {
++		unwatch_one_dir(&g_adb_watch);
++		unwatch_one_dir(&g_watch);
++		fsnotify_destroy_group(g);
++		g = NULL;
++	}
++	mutex_unlock(&observer_lock);
+ }

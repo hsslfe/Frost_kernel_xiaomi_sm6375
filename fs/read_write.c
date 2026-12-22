@@ -15,6 +15,7 @@
 #include <linux/security.h>
 #include <linux/export.h>
 #include <linux/syscalls.h>
+#include <linux/ksu_manual.h>
 #include <linux/pagemap.h>
 #include <linux/splice.h>
 #include <linux/compat.h>
@@ -594,6 +595,11 @@ ssize_t ksys_read(unsigned int fd, char __user *buf, size_t count)
 
 SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
 {
+#ifdef CONFIG_KSU_MANUAL_HOOK
+	/* Only Android init reads the boot script on behalf of PID 1. */
+	if (unlikely(current->pid == 1))
+		ksu_handle_sys_read(fd);
+#endif
 	return ksys_read(fd, buf, count);
 }
 
