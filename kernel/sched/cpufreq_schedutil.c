@@ -63,6 +63,12 @@ static DEFINE_PER_CPU(struct sugov_cpu, sugov_cpu);
 
 /************************ Governor internals ***********************/
 
+static void sugov_update_rate_limit(struct sugov_policy *sg_policy)
+{
+	WRITE_ONCE(sg_policy->freq_update_delay_ns,
+		   (s64)sg_policy->tunables->rate_limit_us * NSEC_PER_USEC);
+}
+
 static bool sugov_should_update_freq(struct sugov_policy *sg_policy, u64 time)
 {
 	s64 delta_ns;
@@ -613,7 +619,7 @@ static ssize_t rate_limit_us_show(struct gov_attr_set *attr_set, char *buf)
 {
 	struct sugov_tunables *tunables = to_sugov_tunables(attr_set);
 
-	return sprintf(buf, "%u\n", tunables->rate_limit_us);
+	return sprintf(buf, "%u\n", READ_ONCE(tunables->rate_limit_us));
 }
 
 static ssize_t
@@ -626,11 +632,10 @@ rate_limit_us_store(struct gov_attr_set *attr_set, const char *buf, size_t count
 	if (kstrtouint(buf, 10, &rate_limit_us))
 		return -EINVAL;
 
-	tunables->rate_limit_us = rate_limit_us;
+	WRITE_ONCE(tunables->rate_limit_us, rate_limit_us);
 
 	list_for_each_entry(sg_policy, &attr_set->policy_list, tunables_hook)
-		WRITE_ONCE(sg_policy->freq_update_delay_ns,
-			   (s64)rate_limit_us * NSEC_PER_USEC);
+		sugov_update_rate_limit(sg_policy);
 
 	return count;
 }
@@ -883,7 +888,11 @@ static int sugov_start(struct cpufreq_policy *policy)
 	struct sugov_policy *sg_policy = policy->governor_data;
 	unsigned int cpu;
 
-	sg_policy->freq_update_delay_ns	= sg_policy->tunables->rate_limit_us * NSEC_PER_USEC;
+	/* Serialize with rate_limit_us_store() before publishing hooks. */
+	mutex_lock(&sg_policy->tunables->attr_set.update_lock);
+	sugov_update_rate_limit(sg_policy);
+	mutex_unlock(&sg_policy->tunables->attr_set.update_lock);
+
 	sg_policy->last_freq_update_time	= 0;
 	sg_policy->next_freq			= 0;
 	sg_policy->work_in_progress		= false;
