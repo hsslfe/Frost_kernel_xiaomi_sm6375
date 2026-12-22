@@ -2264,9 +2264,9 @@ static unsigned long __zs_compact(struct zs_pool *pool,
 	unsigned long pages_freed = 0;
 
 	spin_lock(&class->lock);
-	while ((src_zspage = isolate_zspage(class, true))) {
-
-		if (!zs_can_compact(class))
+	while (zs_can_compact(class)) {
+		src_zspage = isolate_zspage(class, true);
+		if (!src_zspage)
 			break;
 
 		cc.obj_idx = 0;
@@ -2284,9 +2284,10 @@ static unsigned long __zs_compact(struct zs_pool *pool,
 			putback_zspage(class, dst_zspage);
 		}
 
-		/* Stop if we couldn't find slot */
-		if (dst_zspage == NULL)
+		if (!dst_zspage) {
+			putback_zspage(class, src_zspage);
 			break;
+		}
 
 		putback_zspage(class, dst_zspage);
 		if (putback_zspage(class, src_zspage) == ZS_EMPTY) {
@@ -2297,9 +2298,6 @@ static unsigned long __zs_compact(struct zs_pool *pool,
 		cond_resched();
 		spin_lock(&class->lock);
 	}
-
-	if (src_zspage)
-		putback_zspage(class, src_zspage);
 
 	spin_unlock(&class->lock);
 
