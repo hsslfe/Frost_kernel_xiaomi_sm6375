@@ -4,7 +4,8 @@
 
 /* ========================= define data struct =========================== */
 struct rotation_data {
-	struct task_struct *rotation_thread;
+	struct kthread_worker *worker;
+	struct kthread_work work;
 	struct task_struct *src_task;
 	struct task_struct *dst_task;
 	int src_cpu;
@@ -21,6 +22,7 @@ static u64 threshold_time = 40000000;
 static struct timer_list rotation_timer;
 
 static DEFINE_PER_CPU(struct rotation_data, rotation_datas);
+static DEFINE_RAW_SPINLOCK(rotation_lock);
 
 struct kobject *rotation_global_kobject;
 
@@ -28,8 +30,7 @@ DEFINE_PER_CPU_SHARED_ALIGNED(bool, cpu_reserved);
 static ktime_t ktime_last;
 static __read_mostly bool sched_ktime_suspended;
 
-/* core function */
-void check_for_task_rotation(void)
+static void queue_task_rotation(void)
 {
 	int i;
 	struct rq *dst_rq, *src_rq;
@@ -39,9 +40,6 @@ void check_for_task_rotation(void)
 	u64 run, max_run = 0;
 	cpumask_t big_mask;
 	cpumask_t misfit_mask;
-
-	if (unlikely(!rotation_enable))
-		return;
 
 	cpumask_clear(&big_mask);
 	cpumask_clear(&misfit_mask);
@@ -143,34 +141,35 @@ void check_for_task_rotation(void)
 	double_rq_unlock(src_rq, dst_rq);
 
 	if (rd) {
-		wake_up_process(rd->rotation_thread);
+		/* The worker may drop both task references immediately. */
 		trace_sched_task_rotation(rd->src_cpu, rd->dst_cpu,
-				rd->src_task->pid, rd->dst_task->pid);
+					  rd->src_task->pid, rd->dst_task->pid);
+		kthread_queue_work(rd->worker, &rd->work);
 	}
 }
 
-static void do_rotation_task(struct rotation_data *rd)
+void check_for_task_rotation(void)
 {
-	migrate_swap(rd->src_task, rd->dst_task, rd->dst_cpu, rd->src_cpu);
+	if (!READ_ONCE(rotation_enable) || !raw_spin_trylock(&rotation_lock))
+		return;
 
+	queue_task_rotation();
+	raw_spin_unlock(&rotation_lock);
+}
+
+static void do_rotation_task(struct kthread_work *work)
+{
+	struct rotation_data *rd = container_of(work, struct rotation_data, work);
+
+	migrate_swap(rd->src_task, rd->dst_task, rd->dst_cpu, rd->src_cpu);
 	put_task_struct(rd->src_task);
 	put_task_struct(rd->dst_task);
 
+	/* Publish both CPUs together to the next rotation scan. */
+	raw_spin_lock_irq(&rotation_lock);
 	clear_reserved(rd->src_cpu);
 	clear_reserved(rd->dst_cpu);
-}
-
-static int __ref try_rotation_task(void *data)
-{
-	struct rotation_data *rd = data;
-
-	do {
-		do_rotation_task(rd);
-		set_current_state(TASK_INTERRUPTIBLE);
-		schedule();
-	} while (!kthread_should_stop());
-
-	return 0;
+	raw_spin_unlock_irq(&rotation_lock);
 }
 
 static void set_rotation_enable(struct timer_list *t)
@@ -253,32 +252,33 @@ static int __init rotation_task_init(void)
 	for_each_possible_cpu(i) {
 		struct rotation_data *rd = &per_cpu(rotation_datas, i);
 		struct sched_param param = { .sched_priority = MAX_RT_PRIO - 1 };
-		struct task_struct *thread;
+		struct kthread_worker *worker;
 
-		thread = kthread_create(try_rotation_task, (void *)rd,
-					"sprd-rotation/%d", i);
-		if (IS_ERR(thread))
-			return PTR_ERR(thread);
-
-		ret = sched_setscheduler_nocheck(thread, SCHED_FIFO, &param);
-		if (ret) {
-			kthread_stop(thread);
-			return ret;
+		kthread_init_work(&rd->work, do_rotation_task);
+		worker = kthread_create_worker(0, "sprd-rotation/%d", i);
+		if (IS_ERR(worker)) {
+			ret = PTR_ERR(worker);
+			goto destroy_workers;
 		}
 
-		rd->rotation_thread = thread;
+		rd->worker = worker;
+		ret = sched_setscheduler_nocheck(worker->task, SCHED_FIFO, &param);
+		if (ret)
+			goto destroy_workers;
 	}
 
 	rotation_global_kobject = kobject_create_and_add("sprd_rotation",
 						&cpu_subsys.dev_root->kobj);
-	if (!rotation_global_kobject)
-		return -ENOMEM;
+	if (!rotation_global_kobject) {
+		ret = -ENOMEM;
+		goto destroy_workers;
+	}
 
 	ret = sysfs_create_group(rotation_global_kobject, &rotation_attr_group);
 	if (ret) {
 		pr_err("create rotation attribute info fail\n");
 		kobject_put(rotation_global_kobject);
-		return ret;
+		goto destroy_workers;
 	}
 
 	timer_setup(&rotation_timer, set_rotation_enable, 0);
@@ -287,6 +287,15 @@ static int __init rotation_task_init(void)
 
 	pr_info("%s OK\n", __func__);
 
+	return 0;
+
+destroy_workers:
+	for_each_possible_cpu(i) {
+		struct rotation_data *rd = &per_cpu(rotation_datas, i);
+
+		if (rd->worker)
+			kthread_destroy_worker(rd->worker);
+	}
 	return ret;
 }
 

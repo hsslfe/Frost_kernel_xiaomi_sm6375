@@ -2614,17 +2614,17 @@ static inline void membarrier_switch_mm(struct rq *rq,
 DECLARE_PER_CPU_SHARED_ALIGNED(bool, cpu_reserved);
 static inline bool is_reserved(int cpu)
 {
-	return per_cpu(cpu_reserved, cpu);
+	return READ_ONCE(per_cpu(cpu_reserved, cpu));
 }
 
 static inline void mark_reserved(int cpu)
 {
-	per_cpu(cpu_reserved, cpu) = true;
+	WRITE_ONCE(per_cpu(cpu_reserved, cpu), true);
 }
 
 static inline void clear_reserved(int cpu)
 {
-	per_cpu(cpu_reserved, cpu) = false;
+	WRITE_ONCE(per_cpu(cpu_reserved, cpu), false);
 }
 void check_for_task_rotation(void);
 u64 sched_ktime_clock(void);
