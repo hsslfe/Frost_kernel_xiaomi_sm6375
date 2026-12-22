@@ -2265,10 +2265,13 @@ static unsigned long __zs_compact(struct zs_pool *pool,
 
 	spin_lock(&class->lock);
 	while (zs_can_compact(class)) {
+		int inuse;
+
 		src_zspage = isolate_zspage(class, true);
 		if (!src_zspage)
 			break;
 
+		inuse = get_zspage_inuse(src_zspage);
 		cc.obj_idx = 0;
 		cc.s_page = get_first_page(src_zspage);
 
@@ -2293,6 +2296,13 @@ static unsigned long __zs_compact(struct zs_pool *pool,
 		if (putback_zspage(class, src_zspage) == ZS_EMPTY) {
 			free_zspage(pool, class, src_zspage);
 			pages_freed += class->pages_per_zspage;
+		} else if (get_zspage_inuse(src_zspage) == inuse) {
+			/*
+			 * All remaining objects were pinned. Retrying the
+			 * same source immediately can stall direct reclaim.
+			 * Leave this class for the next compaction pass.
+			 */
+			break;
 		}
 		spin_unlock(&class->lock);
 		cond_resched();
