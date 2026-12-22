@@ -1784,10 +1784,10 @@ static int lpm_probe(struct platform_device *pdev)
 		return -EPROBE_DEFER;
 
 	ret = drm_panel_notifier_register(active_panel, &drm_notifier);
-	if (ret)
+	if (ret) {
 		pr_err("Failed to register drm panel notifier: %d\n", ret);
-	else
-		pr_info("Registered drm panel notifier\n");
+		return ret;
+	}
 #endif
 
 	get_online_cpus();
@@ -1796,7 +1796,8 @@ static int lpm_probe(struct platform_device *pdev)
 	if (IS_ERR_OR_NULL(lpm_root_node)) {
 		pr_err("Failed to probe low power modes\n");
 		put_online_cpus();
-		return PTR_ERR(lpm_root_node);
+		ret = lpm_root_node ? PTR_ERR(lpm_root_node) : -ENODEV;
+		goto unregister_panel;
 	}
 
 	/*
@@ -1854,8 +1855,11 @@ static int lpm_probe(struct platform_device *pdev)
 	return 0;
 failed:
 	free_cluster_node(lpm_root_node);
+unregister_panel:
 	lpm_root_node = NULL;
-
+#ifdef CONFIG_DRM_PANEL
+	drm_panel_notifier_unregister(active_panel, &drm_notifier);
+#endif
 	return ret;
 }
 
