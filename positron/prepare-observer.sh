@@ -6,7 +6,7 @@ patch="$PWD/positron/observer.patch"
 cd KernelSU-Next
 file=kernel/manager/pkg_observer.c
 base=ac385a49fd3497650e1cc2bb1560523578d286d9
-fixed=3a22e1b8f4cae68f0c59592d22810aa6b5992604
+fixed=6574b56281287b228f7181fab2421fb6d5faa7a5
 test "$(git rev-parse "HEAD:$file")" = "$base"
 if test "$(git hash-object "$file")" = "$base"; then
   git apply --check "$patch"

@@ -13,7 +13,8 @@
 #define KERNEL_VERSION(a,b,c) (((a)<<16) + ((b)<<8) + (c))
 #define LINUX_VERSION_CODE KERNEL_VERSION(5,4,255)
 #define GFP_KERNEL 0
-#define LOOKUP_FOLLOW 0
+#define LOOKUP_FOLLOW 1
+#define LOOKUP_DIRECTORY 2
 #define MASK_SYSTEM 1
 #define MASK_ADB 2
 #define IS_ERR(ptr) ((intptr_t)(ptr) < 0)
@@ -57,7 +58,7 @@ static void fsnotify_put_group(struct fsnotify_group *p)
 #define fsnotify_destroy_group fsnotify_put_group
 static int kern_path(const char *path, int flags, struct path *result)
 {
-	(void)flags;
+	assert(flags == (LOOKUP_FOLLOW | LOOKUP_DIRECTORY));
 	index_now = strcmp(path, "/data/system") != 0;
 	if (failure[index_now] == 1) return -ENOENT;
 	result->dentry = &nodes[index_now];
@@ -140,7 +141,12 @@ int main(void)
 			for (int retry = 0; retry <= 1; ++retry) {
 				failure[0] = a;
 				failure[1] = b;
-				assert(ksu_observer_init() == errors[a]);
+				int expected = errors[a ? a : b];
+				assert(ksu_observer_init() == expected);
+				int before = allocations;
+				assert(ksu_observer_init() == expected);
+				/* Only failed mark registrations allocate on retry. */
+				assert(allocations == before + (a == 3) + (b == 3));
 				check_watch(0, !a);
 				check_watch(1, !b);
 				assert(groups == (!a || !b));
@@ -157,7 +163,7 @@ int main(void)
 			}
 		}
 	}
-	puts("PASS group failure, 32 watch scenarios, retry and repeated exit");
+	puts("PASS group failure, 32 watch scenarios, persistent errors, retry and repeated exit");
 	for (int i = 0; i < 4; ++i)
 		assert(!pthread_create(&threads[i], NULL, repeat, NULL));
 	for (int i = 0; i < 4; ++i)

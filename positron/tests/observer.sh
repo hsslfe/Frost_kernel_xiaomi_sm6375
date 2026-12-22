@@ -25,3 +25,11 @@ test "$ret" = 42
 echo "PASS missing 5.4 cleanup callback detected in R3"
 compile "KernelSU-Next/$file"
 "$tmp/test"
+
+sed -n '/^void on_boot_completed(void)/,/^}/p' \
+  KernelSU-Next/kernel/runtime/boot_event.c > "$tmp/boot.inc"
+gcc -std=gnu11 -Wall -Wextra -Werror -O1 -g -no-pie -pthread \
+  -fsanitize=address,undefined -fno-sanitize-recover=all -I"$tmp" \
+  positron/tests/boot-observer.c -o "$tmp/boot"
+"$tmp/boot"
+"$tmp/boot" partial

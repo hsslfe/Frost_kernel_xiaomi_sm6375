@@ -117,7 +117,9 @@ int main(void)
 	for (int i=0; i<3; ++i)
 		check(valid, 7, i, 0, 0, -ENOMEM);
 	check(valid, 8, 3, 1, 0, -EIO);
-	check(valid, 8, 3, 0, 1, -EIO);
+	/* Stop at the first changed block, before allocating an entry. */
+	check(valid, 8, 1, 0, 1, -EAGAIN);
+	check(valid, 8, 1, 0, -1, -EAGAIN);
 	check("", 4, 3, 0, 0, -ENODATA);
 	check("org.one 10001 0\norg.two 10002 0", 2, 3, 0, 0, -EIO);
 	check("org.one 10001 0\norg.two bad 0\n", 3, 3, 0, 0, -EINVAL);

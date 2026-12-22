@@ -1,5 +1,5 @@
 diff --git a/kernel/manager/throne_tracker.c b/kernel/manager/throne_tracker.c
-index a58ef960854b958bdbb03e018f2629f6deddc2c2..8ab688471be1d6504d72742344f4aba26954283f 100644
+index a58ef960854b958bdbb03e018f2629f6deddc2c2..a254a75e840414d16617c02d569c68dad04c0868 100644
 --- a/kernel/manager/throne_tracker.c
 +++ b/kernel/manager/throne_tracker.c
 @@ -6,6 +6,7 @@
@@ -18,9 +18,31 @@ index a58ef960854b958bdbb03e018f2629f6deddc2c2..8ab688471be1d6504d72742344f4aba2
  static char manager_pkg[KSU_MAX_PACKAGE_NAME];
  
  #define SYSTEM_PACKAGES_LIST_PATH "/data/system/packages.list"
-@@ -129,7 +129,8 @@ FILLDIR_RETURN_TYPE my_actor(struct dir_context *ctx, const char *name,
+@@ -70,9 +70,9 @@ static void crown_manager(const char *apk, struct list_head *uid_data)
+ }
+ 
+ struct data_path {
+-	char dirpath[DATA_PATH_LEN];
+ 	int depth;
+ 	struct list_head list;
++	char dirpath[];
+ };
+ 
+ struct apk_path_hash {
+@@ -86,7 +86,7 @@ static struct list_head apk_path_hash_list = LIST_HEAD_INIT(apk_path_hash_list);
+ struct my_dir_context {
+ 	struct dir_context ctx;
+ 	struct list_head *data_path_list;
+-	char *parent_dir;
++	const char *parent_dir;
+ 	void *private_data;
+ 	int depth;
+ };
+@@ -128,38 +128,42 @@ FILLDIR_RETURN_TYPE my_actor(struct dir_context *ctx, const char *name,
+ 	struct my_dir_context *my_ctx =
  		container_of(ctx, struct my_dir_context, ctx);
  	char dirpath[DATA_PATH_LEN];
++	int len;
  
 -	if (!strncmp(name, "..", namelen) || !strncmp(name, ".", namelen))
 +	if (namelen <= 0 || (namelen == 1 && name[0] == '.') ||
@@ -28,7 +50,36 @@ index a58ef960854b958bdbb03e018f2629f6deddc2c2..8ab688471be1d6504d72742344f4aba2
  		return FILLDIR_ACTOR_CONTINUE; // Skip "." and ".."
  
  	if (d_type == DT_DIR && namelen >= 8 && !strncmp(name, "vmdl", 4) &&
-@@ -158,8 +159,7 @@ FILLDIR_RETURN_TYPE my_actor(struct dir_context *ctx, const char *name,
+ 		!strncmp(name + namelen - 4, ".tmp", 4)) {
+-		pr_info("Skipping directory: %.*s\n", namelen, name);
++		pr_info_ratelimited("Skipping directory: %.*s\n", namelen, name);
+ 		return FILLDIR_ACTOR_CONTINUE; // Skip staging package
+ 	}
+ 
+-	if (snprintf(dirpath, DATA_PATH_LEN, "%s/%.*s", my_ctx->parent_dir, namelen,
+-				name) >= DATA_PATH_LEN) {
++	len = snprintf(dirpath, sizeof(dirpath), "%s/%.*s",
++		       my_ctx->parent_dir, namelen, name);
++	if (len < 0 || len >= DATA_PATH_LEN) {
+ 		pr_err("Path too long: %s/%.*s\n", my_ctx->parent_dir, namelen, name);
+ 		return FILLDIR_ACTOR_CONTINUE;
+ 	}
+ 
+ 	if (d_type == DT_DIR && my_ctx->depth > 0) {
+-		struct data_path *data = kzalloc(sizeof(struct data_path), GFP_KERNEL);
++		struct data_path *data;
++
++		data = kmalloc(struct_size(data, dirpath, len + 1), GFP_KERNEL);
+ 
+ 		if (!data) {
+ 			pr_err("Failed to allocate memory for %s\n", dirpath);
+ 			return FILLDIR_ACTOR_CONTINUE;
+ 		}
+ 
+-		strscpy(data->dirpath, dirpath, DATA_PATH_LEN);
++		memcpy(data->dirpath, dirpath, len + 1);
+ 		data->depth = my_ctx->depth - 1;
+ 		list_add_tail(&data->list, my_ctx->data_path_list);
  	} else {
  		if ((namelen == 8) && (strncmp(name, "base.apk", namelen) == 0)) {
  			if (maybe_manager_apk_dir(my_ctx->parent_dir)) {
@@ -38,16 +89,66 @@ index a58ef960854b958bdbb03e018f2629f6deddc2c2..8ab688471be1d6504d72742344f4aba2
  			}
  			return FILLDIR_ACTOR_STOP;
  		}
-@@ -202,7 +202,7 @@ void search_manager(const char *path, int depth, struct list_head *uid_data)
- 										.parent_dir = pos->dirpath,
+@@ -171,6 +175,7 @@ FILLDIR_RETURN_TYPE my_actor(struct dir_context *ctx, const char *name,
+ void search_manager(const char *path, int depth, struct list_head *uid_data)
+ {
+ 	int i, stop = 0;
++	unsigned int checked = 0;
+ 	struct list_head data_path_list;
+ 	INIT_LIST_HEAD(&data_path_list);
+ 	unsigned long data_app_magic = 0;
+@@ -183,7 +188,6 @@ void search_manager(const char *path, int depth, struct list_head *uid_data)
+ 
+ 	// First depth
+ 	struct data_path data;
+-	strscpy(data.dirpath, path, DATA_PATH_LEN);
+ 	data.depth = depth;
+ 	list_add_tail(&data.list, &data_path_list);
+ 
+@@ -194,18 +198,20 @@ void search_manager(const char *path, int depth, struct list_head *uid_data)
+ 		struct data_path *pos, *n;
+ 
+ 		list_for_each_entry_safe (pos, n, &data_path_list, list) {
++			const char *directory = pos == &data ? path : pos->dirpath;
++
+ 			if (stop)
+ 				goto skip_iterate;
+ 
+ 			struct my_dir_context ctx = { .ctx.actor = my_actor,
+ 										.data_path_list = &data_path_list,
+-										.parent_dir = pos->dirpath,
++										.parent_dir = directory,
  										.private_data = candidate_path,
  										.depth = pos->depth };
 -			struct file *file = ksu_filp_open_nonotify(pos->dirpath, O_RDONLY | O_NOFOLLOW | O_NOATIME);
-+			struct file *file = ksu_filp_open_nonotify(pos->dirpath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NOATIME);
++			struct file *file = ksu_filp_open_nonotify(directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NOATIME);
  			if (IS_ERR(file)) {
  				pr_err("Failed to open directory: %s, err: %ld\n",
- 					pos->dirpath, PTR_ERR(file));
-@@ -230,10 +230,11 @@ void search_manager(const char *path, int depth, struct list_head *uid_data)
+-					pos->dirpath, PTR_ERR(file));
++					directory, PTR_ERR(file));
+ 				goto skip_iterate;
+ 			}
+ 
+@@ -213,8 +219,8 @@ void search_manager(const char *path, int depth, struct list_head *uid_data)
+ 			if (!data_app_magic) {
+ 				if (file->f_inode->i_sb->s_magic) {
+ 					data_app_magic = file->f_inode->i_sb->s_magic;
+-					pr_info("%s: dir: %s got magic! 0x%lx\n", __func__,
+-							pos->dirpath, data_app_magic);
++					pr_info_ratelimited("%s: dir: %s got magic! 0x%lx\n", __func__,
++							directory, data_app_magic);
+ 				} else {
+ 					filp_close(file, NULL);
+ 					goto skip_iterate;
+@@ -223,25 +229,28 @@ void search_manager(const char *path, int depth, struct list_head *uid_data)
+ 
+ 			if (file->f_inode->i_sb->s_magic != data_app_magic) {
+ 				pr_info("%s: skip: %s magic: 0x%lx expected: 0x%lx\n",
+-						__func__, pos->dirpath,
++						__func__, directory,
+ 						file->f_inode->i_sb->s_magic, data_app_magic);
+ 				filp_close(file, NULL);
+ 				goto skip_iterate;
  			}
  
  			candidate_path[0] = 0;
@@ -61,7 +162,28 @@ index a58ef960854b958bdbb03e018f2629f6deddc2c2..8ab688471be1d6504d72742344f4aba2
  				goto skip_iterate;
  
  			bool is_manager = is_manager_apk(candidate_path);
-@@ -277,11 +278,124 @@ static bool is_uid_exist(uid_t uid, char *package, void *data)
+-			pr_info("Found manager base.apk at path: %s, is_manager: %d\n", candidate_path, is_manager);
++			checked++;
+ 
+ 			if (unlikely(!is_manager))
+ 				goto skip_iterate;
+ 
++			pr_info("Found manager base.apk at %s after %u checks\n",
++				candidate_path, checked);
+ 			stop = 1;
+ 			crown_manager(candidate_path, uid_data);
+ 
+@@ -252,6 +261,9 @@ void search_manager(const char *path, int depth, struct list_head *uid_data)
+ 		}
+ 	}
+ 
++	if (!stop)
++		pr_info_ratelimited("No Manager match after %u checks\n", checked);
++
+ 	// Remove stale cached APK entries
+ 	list_for_each_entry_safe (pos, n, &apk_path_hash_list, list) {
+ 		if (!pos->exists) {
+@@ -277,11 +289,125 @@ static bool is_uid_exist(uid_t uid, char *package, void *data)
  	return exist;
  }
  
@@ -90,7 +212,7 @@ index a58ef960854b958bdbb03e018f2629f6deddc2c2..8ab688471be1d6504d72742344f4aba2
 +
 +	/* Bound a read even if a writer grows the file underneath us. */
 +	while ((count = kernel_read(fp, block, 4096, &pos)) > 0) {
-+		if (pos > size) {
++		if (pos > size || i_size_read(file_inode(fp)) != size) {
 +			ret = -EAGAIN;
 +			goto finish;
 +		}
@@ -110,7 +232,8 @@ index a58ef960854b958bdbb03e018f2629f6deddc2c2..8ab688471be1d6504d72742344f4aba2
 +				}
 +				if (spaces == 1 && ch != ' ' && (ch < '0' || ch > '9'))
 +					goto finish;
-+				if (!spaces && (unsigned char)ch < ' ')
++				if (!spaces && ((unsigned char)ch < ' ' ||
++					 (ch != ' ' && used >= KSU_MAX_PACKAGE_NAME - 1)))
 +					goto finish;
 +				if (ch == ' ') {
 +					if (!used || prefix[used - 1] == ' ')
@@ -187,7 +310,7 @@ index a58ef960854b958bdbb03e018f2629f6deddc2c2..8ab688471be1d6504d72742344f4aba2
  	if (IS_ERR(fp)) {
  		pr_err("%s: open " SYSTEM_PACKAGES_LIST_PATH " failed: %ld\n", __func__,
  			PTR_ERR(fp));
-@@ -291,56 +405,20 @@ void track_throne(bool prune_only)
+@@ -291,56 +417,20 @@ void track_throne(bool prune_only)
  	struct list_head uid_list;
  	INIT_LIST_HEAD(&uid_list);
  
@@ -201,23 +324,23 @@ index a58ef960854b958bdbb03e018f2629f6deddc2c2..8ab688471be1d6504d72742344f4aba2
 -			break;
 -		if (chr != '\n')
 -			continue;
--
++	struct uid_data *np, *n;
++	int err = -EINVAL;
+ 
 -		count = kernel_read(fp, buf, sizeof(buf) - 1, &line_start);
 -		if (count <= 0) {
 -			break;
 -		}
 -		buf[count] = '\0';
-+	struct uid_data *np, *n;
-+	int err = -EINVAL;
++	if (S_ISREG(file_inode(fp)->i_mode))
++		err = read_package_snapshot(fp, &uid_list);
  
 -		struct uid_data *data = kzalloc(sizeof(struct uid_data), GFP_KERNEL);
 -		if (!data) {
 -			filp_close(fp, 0);
 -			goto out;
 -		}
-+	if (S_ISREG(file_inode(fp)->i_mode))
-+		err = read_package_snapshot(fp, &uid_list);
- 
+-
 -		char *tmp = buf;
 -		const char *delim = " ";
 -		char *package = strsep(&tmp, delim);
@@ -254,7 +377,7 @@ index a58ef960854b958bdbb03e018f2629f6deddc2c2..8ab688471be1d6504d72742344f4aba2
  
  	if (prune_only)
  		goto prune;
-@@ -363,7 +441,6 @@ void track_throne(bool prune_only)
+@@ -363,7 +453,6 @@ void track_throne(bool prune_only)
  	}
  
  	if (manager_package_uid == KSU_INVALID_APPID) {
@@ -262,7 +385,7 @@ index a58ef960854b958bdbb03e018f2629f6deddc2c2..8ab688471be1d6504d72742344f4aba2
  		if (ksu_is_manager_appid_valid()) {
  			pr_info("manager is uninstalled, invalidate it!\n");
  			ksu_invalidate_manager_uid();
-@@ -379,7 +456,6 @@ void track_throne(bool prune_only)
+@@ -379,36 +468,23 @@ void track_throne(bool prune_only)
  		} else if (unlikely(np->uid != ksu_get_manager_appid())) {
  			// this should not happen in normal android system
  			pr_info("manager uid changed, invalidate it!\n");
@@ -270,7 +393,10 @@ index a58ef960854b958bdbb03e018f2629f6deddc2c2..8ab688471be1d6504d72742344f4aba2
  			ksu_invalidate_manager_uid();
  			need_rescan = true;
  		} else {
-@@ -389,19 +465,7 @@ void track_throne(bool prune_only)
+ 			// uid unchanged, skip
+-			pr_info("manager uid unchanged, skip search!\n");
++			pr_info_ratelimited("manager uid unchanged, skip search!\n");
+ 		}
  	}
  
  	if (need_rescan) {
@@ -289,10 +415,20 @@ index a58ef960854b958bdbb03e018f2629f6deddc2c2..8ab688471be1d6504d72742344f4aba2
 -		}
 +		/* A path alone does not authenticate the current APK. */
  #ifdef KSU_MANAGER_PACKAGE
- 		pr_info("Searching manager " KSU_MANAGER_PACKAGE "...\n");
+-		pr_info("Searching manager " KSU_MANAGER_PACKAGE "...\n");
++		pr_info_ratelimited("Searching manager " KSU_MANAGER_PACKAGE "...\n");
  #else
+-		pr_info("Searching manager...\n");
++		pr_info_ratelimited("Searching manager...\n");
+ #endif
+ 		search_manager("/data/app", 2, &uid_list);
+-		pr_info("Search manager finished\n");
++		pr_info_ratelimited("Search manager finished\n");
+ 	}
+ 
+ prune:
 diff --git a/kernel/runtime/boot_event.c b/kernel/runtime/boot_event.c
-index ee7c88a272df7c4b17929a4e0f517e16325c0ac4..d695310508eadd0a9ebb212b21821e8ce578cc78 100644
+index ee7c88a272df7c4b17929a4e0f517e16325c0ac4..fd436d553856997528cfb256ef51365968bb45f0 100644
 --- a/kernel/runtime/boot_event.c
 +++ b/kernel/runtime/boot_event.c
 @@ -1,3 +1,4 @@
@@ -316,7 +452,7 @@ index ee7c88a272df7c4b17929a4e0f517e16325c0ac4..d695310508eadd0a9ebb212b21821e8c
  	pr_info("on_post_fs_data!\n");
  
  	ksu_load_allow_list();
-@@ -106,6 +107,13 @@ void on_module_mounted(void)
+@@ -106,8 +107,16 @@ void on_module_mounted(void)
  
  void on_boot_completed(void)
  {
@@ -324,9 +460,13 @@ index ee7c88a272df7c4b17929a4e0f517e16325c0ac4..d695310508eadd0a9ebb212b21821e8c
 +
 +    if (atomic_cmpxchg(&started, 0, 1))
 +        return;
-+    /* R4 serializes setup and only retries watches missing at post-fs-data. */
++    /* Retry missing watches before reading the current package list. */
 +    if (ksu_observer_init())
-+        pr_warn("package observer unavailable at boot completion\n");
++        pr_warn("package observer incomplete at boot completion\n");
      ksu_boot_completed = true;
      pr_info("on_boot_completed!\n");
-     track_throne(true);
+-    track_throne(true);
++    /* A rename before watch registration will not generate a new event. */
++    track_throne(false);
+     ksu_avc_spoof_late_init();
+ }

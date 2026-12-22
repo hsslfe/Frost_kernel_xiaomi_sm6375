@@ -4,8 +4,20 @@ The `17-ksunext` branch tracks Positron 5.4.302 with the official KernelSU Next
 legacy driver pinned at `465490a26667ba4cf00b3be975a7e28e53978829`. The regular
 v3.4.2 kernel driver targets newer kernels. See the [upstream compatibility
 discussion](https://github.com/KernelSU-Next/KernelSU-Next/issues/1774).
-This is a built-in driver with manager authentication and app profiles. This
-build doesn't include SUSFS.
+This is a built-in driver with manager authentication and app profiles.
+
+## SUSFS
+
+SUSFS v2.4.0 is built in. The kernel side comes from the 5.4 patch in
+[JackA1ltman/NonGKI_Kernel_Build_2nd](https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd)
+(commit `9cf4a5c`), with the `/proc/*/fdinfo` hunk adapted to this tree.
+`positron/susfs-ksu.patch` connects it to the pinned driver, so the driver
+revision and UAPI 5 stay the same. `positron/prepare-susfs.sh` applies it.
+
+Control SUSFS with a userspace module whose `ksu_susfs` tool matches v2.4.0.
+Hiding of root mounts from processes without root and AVC log spoofing are
+on from boot. The stock Manager has no SUSFS screen. Hiding paths and files still needs rules
+from the tool. A successful build does not show that hiding works on a phone.
 
 ## R4 package observer stability tests
 
@@ -13,7 +25,10 @@ R4 is a test build based on R3 (`263466aa`). It uses the same driver revision,
 Manager interface, device configuration and recovery installer. The package
 observer now supplies Positron 5.4's required mark cleanup callback. It publishes
 a watch only after a successful registration, keeps the original error code
-and retries only missing watches on repeated initialization.
+and retries only missing watches on repeated initialization. A failure on
+either directory reports an incomplete setup. At boot completion the driver
+checks the current package list once to reconcile changes missed before
+the watches were registered.
 
 The build runs `positron/tests/observer.sh` against the actual watcher functions
 with simulated kernel objects. It checks that the original code lacks the
@@ -94,7 +109,7 @@ Push a commit to `17-ksunext` to run `.github/workflows/positron-veux.yml`.
 The workflow uses LLVM 18 and `arch/arm64/configs/veux_defconfig`. A successful
 run has two separate artifacts.
 
-* `Positron-KSUNext-veux-r4.zip` is the recovery package. It contains
+* `Positron-KSUNext-SUSFS-veux-r4.zip` is the recovery package. It contains
   `META-INF/com/google/android/update-binary`, `anykernel.sh` and `Image`
   directly at the root of the ZIP.
 * `Positron-R4-build-info` contains the log, component versions, configuration,
@@ -113,6 +128,12 @@ bash positron/build.sh
 bash positron/package.sh ../AnyKernel3
 ```
 
+Use the build script for local builds. A direct kernel make invocation
+skips the driver preparation and host tests. The scripts use flock from
+util-linux to serialize builds and packaging in a checkout. Packaging
+requires a successful build at the current commit and checks both the
+image and the installer against the saved hashes before publishing the ZIP.
+
 Use a disposable checkout. Upstream legacy Kbuild can add compatibility
 changes to the working tree. The build captures them in
 `dist/compatibility-diff.txt`.
@@ -126,13 +147,13 @@ exact installed build and a tested way to restore it. Back up your data first.
 Do not install during an OTA or slot switch.
 
 Verify the downloaded ZIP against the SHA-256 from the same run. On Windows
-use `Get-FileHash .\Positron-KSUNext-veux-r4.zip -Algorithm SHA256`. On Linux use
-`sha256sum Positron-KSUNext-veux-r4.zip`. Stop if the digest differs. Recovery must
+use `Get-FileHash .\Positron-KSUNext-SUSFS-veux-r4.zip -Algorithm SHA256`. On Linux use
+`sha256sum Positron-KSUNext-SUSFS-veux-r4.zip`. Stop if the digest differs. Recovery must
 support third-party update ZIPs. This package is not signed by LineageOS.
 
 In Lineage Recovery choose **Apply update** and **Apply from ADB**. From the
 computer, with the verified ZIP in the current directory, run
-`adb sideload Positron-KSUNext-veux-r4.zip`. The installer targets the current
+`adb sideload Positron-KSUNext-SUSFS-veux-r4.zip`. The installer targets the current
 slot's boot partition and requires boot header v3. It leaves the existing
 ramdisk in place and does not supply a DTB, DTBO, vendor boot or vbmeta image.
 If recovery rejects the package or the installer reports a failed check,

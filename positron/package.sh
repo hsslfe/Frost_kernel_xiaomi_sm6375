@@ -6,12 +6,20 @@ ak=$(realpath "${1:?Pass a clean AnyKernel3 checkout}")
 rev=41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1
 test "$(git -C "$ak" rev-parse HEAD)" = "$rev"
 mkdir -p dist
-zipfile="$PWD/dist/Positron-KSUNext-veux-r4.zip"
-stage=$(mktemp -d)
+exec 9>dist/.build.lock
+flock -n 9 || { echo "Build or packaging already in progress" >&2; exit 1; }
+test "$(head -n 1 dist/versions.txt)" = "$(git rev-parse HEAD)" || {
+  echo "Build revision changed. Run positron/build.sh again." >&2
+  exit 1
+}
+zipfile="$PWD/dist/Positron-KSUNext-SUSFS-veux-r4.zip"
+stage=$(mktemp -d "$PWD/dist/.package.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 git -C "$ak" archive "$rev" META-INF tools LICENSE | tar -x -C "$stage"
 install -m 0755 positron/anykernel.sh "$stage/anykernel.sh"
 install -m 0644 out/arch/arm64/boot/Image "$stage/Image"
+# Compare the staged copies to the last fully checked build.
+sha256sum "$stage/Image" "$stage/anykernel.sh" | cut -c1-64 | cmp - dist/verified-image.sha256
 bash -n "$stage/anykernel.sh"
 python3 - "$stage/Image" <<'PY'
 from pathlib import Path
@@ -28,10 +36,11 @@ PY
     test -s "$f"
   done
   sha256sum Image > Image.sha256
-  rm -f "$zipfile"
-  zip -q -r -9 "$zipfile" META-INF tools LICENSE anykernel.sh Image Image.sha256
+  zip -q -r -9 package.zip META-INF tools LICENSE anykernel.sh Image Image.sha256
 )
-unzip -tq "$zipfile"
-unzip -p "$zipfile" Image | cmp - out/arch/arm64/boot/Image
+unzip -tq "$stage/package.zip"
+unzip -p "$stage/package.zip" Image | cmp - "$stage/Image"
+unzip -p "$stage/package.zip" anykernel.sh | cmp - "$stage/anykernel.sh"
+mv "$stage/package.zip" "$zipfile"
 echo "AnyKernel3 $rev" >> dist/versions.txt
-(cd dist && sha256sum Positron-KSUNext-veux-r4.zip | tee Positron-KSUNext-veux-r4.zip.sha256)
+(cd dist && sha256sum "${zipfile##*/}" | tee "$zipfile.sha256")

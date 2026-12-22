@@ -31,6 +31,9 @@ static void ksu_handle_umount(uid_t old_uid, uid_t new_uid)
     other_uids++;
 }
 
+/* The host test checks filter inheritance only. */
+#define CONFIG_KSU_SUSFS 1
+static inline void ksu_susfs_mark_umounted(uid_t uid) { (void)uid; }
 #include "uid-hook.inc"
 
 static int check_filter(void)
@@ -65,7 +68,7 @@ int main(void)
     if (ksu_handle_setresuid(0, APP) || installs != 1 || other_uids != 1 ||
         removals || !check_filter())
         return 3;
-    puts("PASS R3 manager and ordinary UID paths with mocked kernel helpers");
+    puts("PASS manager and ordinary UID paths with mocked kernel helpers");
     puts("PASS host filter returned EACCES before and after the UID hook");
     return 0;
 }

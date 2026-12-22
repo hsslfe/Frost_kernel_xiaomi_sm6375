@@ -1,0 +1,137 @@
+diff --git a/kernel/manager/apk_sign.c b/kernel/manager/apk_sign.c
+index 262a924882ccd7d6727637b2c55f4eeddafed1c6..ca2a8546ac6ca111d7ae98e36c705ea92fee4f4c 100644
+--- a/kernel/manager/apk_sign.c
++++ b/kernel/manager/apk_sign.c
+@@ -140,10 +140,52 @@ static bool check_block(struct file *fp, loff_t *pos, loff_t block_end, unsigned
+ 	hash_str[SHA256_DIGEST_SIZE * 2] = '\0';
+ 
+ 	bin2hex(hash_str, digest, SHA256_DIGEST_SIZE);
+-	pr_info("sha256: %s, expected: %s\n", hash_str, expected_sha256);
+ 	return strcmp(expected_sha256, hash_str) == 0;
+ }
+ 
++/* Most APKs have no ZIP comment. Avoid allocating the maximum search
++ * window for each package during a Manager scan.
++ */
++static bool find_eocd(struct file *fp, loff_t size, loff_t *offset)
++{
++	enum { footer = 22, window = footer + 0xffff };
++	unsigned char tail[footer], *buf;
++	loff_t pos;
++	long len, i;
++	bool found = false;
++
++	if (size < footer)
++		return false;
++	pos = size - footer;
++	if (!read_exact(fp, tail, footer, &pos, size))
++		return false;
++	if (!memcmp(tail, "PK\005\006", 4) && !tail[20] && !tail[21]) {
++		*offset = size - footer;
++		return true;
++	}
++	if (size == footer)
++		return false;
++
++	len = size < window ? (long)size : window;
++	buf = kvmalloc(len, GFP_KERNEL);
++	if (!buf)
++		return false;
++	pos = size - len;
++	if (!read_exact(fp, buf, len, &pos, size))
++		goto out;
++	for (i = len - footer; i >= 0; i--) {
++		if (buf[i] == 'P' && !memcmp(buf + i, "PK\005\006", 4) &&
++		    (buf[i + 20] | (buf[i + 21] << 8)) == len - i - footer) {
++			*offset = size - len + i;
++			found = true;
++			break;
++		}
++	}
++out:
++	kvfree(buf);
++	return found;
++}
++
+ static __always_inline bool check_v2_signature(char *path,
+                                                unsigned expected_size,
+                                                const char *expected_sha256)
+@@ -165,67 +207,9 @@ static __always_inline bool check_v2_signature(char *path,
+ 	}
+ 
+ 	file_size = generic_file_llseek(fp, 0, SEEK_END);
+-	if (file_size < 0)
++	if (!find_eocd(fp, file_size, &eocd_offset))
+ 		goto clean;
+ 
+-	// https://en.wikipedia.org/wiki/Zip_(file_format)#End_of_central_directory_record_(EOCD)
+-	// Buffered backward search (single read) instead of the upstream
+-	// byte-by-byte loop: scanning /data/app at boot with thousands of
+-	// 2-byte kernel_read() calls stalls the device for ages.
+-	{
+-		unsigned char *eocd_buffer;
+-		long search_size;
+-		long max_comment_size = 0xffff;
+-		long eocd_min_size = 22;
+-		bool eocd_found = false;
+-
+-		search_size = max_comment_size + eocd_min_size;
+-		if (search_size > file_size)
+-			search_size = file_size;
+-
+-		eocd_buffer = kvmalloc(search_size, GFP_KERNEL);
+-		if (!eocd_buffer) {
+-			pr_err("error: cannot allocate memory for eocd\n");
+-			goto clean;
+-		}
+-		memset(eocd_buffer, 0, search_size);
+-
+-		pos = file_size - search_size;
+-		if (kernel_read(fp, eocd_buffer, search_size, &pos) != search_size) {
+-			kvfree(eocd_buffer);
+-			goto clean;
+-		}
+-
+-		if (search_size >= eocd_min_size) {
+-			long j;
+-			for (j = search_size - eocd_min_size; j >= 0; j--) {
+-				if (eocd_buffer[j] == 0x50 &&
+-				    eocd_buffer[j + 1] == 0x4b &&
+-				    eocd_buffer[j + 2] == 0x05 &&
+-				    eocd_buffer[j + 3] == 0x06) {
+-					unsigned short comment_len =
+-						eocd_buffer[j + 20] |
+-						(eocd_buffer[j + 21] << 8);
+-					if (comment_len ==
+-					    search_size - j - eocd_min_size) {
+-						eocd_offset =
+-							file_size - search_size +
+-							j;
+-						eocd_found = true;
+-						break;
+-					}
+-				}
+-			}
+-		}
+-
+-		kvfree(eocd_buffer);
+-
+-		if (!eocd_found) {
+-			pr_info("error: cannot find eocd\n");
+-			goto clean;
+-		}
+-	}
+-
+ 	// reject ZIP64 before looking for a signing block
+ 	if (eocd_offset >= 20) {
+ 		pos = eocd_offset - 20;
+@@ -284,7 +268,8 @@ static __always_inline bool check_v2_signature(char *path,
+ 			goto invalid;
+ 
+ 		if (id == 0x7109871au) {
+-			v2_signing_blocks++;
++			if (++v2_signing_blocks != 1)
++				goto invalid;
+ 			v2_signing_valid = check_block(fp, &pos, pair_end, expected_size, expected_sha256);
+ 		} else if (id != 0x42726577u) { // APK verity padding
+ 			// https://cs.android.com/android/platform/superproject/+/android-latest-release:tools/apksig/src/main/java/com/android/apksig/internal/apk/ApkSigningBlockUtils.java;l=102;drc=ebe4dfd4fd6550c949a6c7c2427484bf5e96500b

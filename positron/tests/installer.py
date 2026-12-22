@@ -6,7 +6,7 @@ def check(cmd, path, expected=0,env=None):
     proc=run(cmd,cwd=path,env=env,capture_output=True,text=True)
     if proc.returncode!=expected:
         raise Exception((proc.returncode,proc.stdout,proc.stderr))
-    return proc.stdout
+    return proc.stdout + (proc.stderr if expected else "")
 with tempfile.TemporaryDirectory() as td:
     t=Path(td)
     (t/'tools').mkdir()
@@ -55,14 +55,44 @@ flash_boot() { echo FLASH; }
     image.parent.mkdir(parents=True)
     image.write_bytes(b'X'*2100000)
     cmd=['bash','positron/package.sh',str(ak)]
-    check(cmd,t,1)
+    check(['git','init','-q'], t)
+    check(['git','-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
+           'commit','--allow-empty','-qm','fixture'], t)
+    (t/'dist').mkdir()
+    versions = t/'dist/versions.txt'
+    versions.write_text(check(['git','rev-parse','HEAD'], t))
+    def stamp():
+        files = (image, target/'anykernel.sh')
+        (t/'dist/verified-image.sha256').write_text(''.join(
+            hashlib.sha256(p.read_bytes()).hexdigest() + '\n' for p in files))
+    stamp()
+    assert 'Invalid arm64 Image' in check(cmd,t,1)
     print('PASS invalid Image rejected')
     image.write_bytes(bytes(56)+b'ARM\x64'+bytes(2100000))
+    check(cmd,t,1)
+    stamp()
     check(cmd,t)
-    archive=t/'dist/Positron-KSUNext-veux-r4.zip'
+    archive=t/'dist/Positron-KSUNext-SUSFS-veux-r4.zip'
     with zipfile.ZipFile(archive) as z:
         assert z.read('Image')==image.read_bytes()
         assert z.read('anykernel.sh')== (root/'positron/anykernel.sh').read_bytes()
         assert z.testzip()==None
     check(['sha256sum','-c',archive.name+'.sha256'],t/'dist')
     print('PASS package layout, kernel bytes and SHA-256 on synthetic fixtures')
+
+    saved = archive.read_bytes()
+    import fcntl
+    with (t/'dist/.build.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert 'already in progress' in check(cmd,t,1)
+    print('PASS concurrent packaging rejected')
+    versions.write_text('stale\n')
+    assert 'Build revision changed' in check(cmd,t,1)
+    versions.write_text(check(['git','rev-parse','HEAD'], t))
+    image.write_bytes(image.read_bytes()+b'x')
+    check(cmd,t,1)
+    stamp()
+    (target/'anykernel.sh').write_text('exit 1')
+    check(cmd,t,1)
+    assert archive.read_bytes() == saved
+    print('PASS stale revision, changed image and modified installer rejected')

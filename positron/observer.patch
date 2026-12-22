@@ -1,5 +1,5 @@
 diff --git a/kernel/manager/pkg_observer.c b/kernel/manager/pkg_observer.c
-index ac385a49fd3497650e1cc2bb1560523578d286d9..3a22e1b8f4cae68f0c59592d22810aa6b5992604 100644
+index ac385a49fd3497650e1cc2bb1560523578d286d9..6574b56281287b228f7181fab2421fb6d5faa7a5 100644
 --- a/kernel/manager/pkg_observer.c
 +++ b/kernel/manager/pkg_observer.c
 @@ -1,5 +1,6 @@
@@ -17,7 +17,25 @@ index ac385a49fd3497650e1cc2bb1560523578d286d9..3a22e1b8f4cae68f0c59592d22810aa6
  static struct fsnotify_group *g;
  
  /*
-@@ -89,21 +91,21 @@ static KSU_DECL_FSNOTIFY_OPS(ksu_handle_inode_event)
+@@ -48,10 +50,15 @@ static void ksu_defer_track_throne(void)
+ {
+ 	struct callback_head *cb;
+ 
+-	if (current->flags & PF_KTHREAD)
++	if (current->flags & (PF_KTHREAD | PF_EXITING))
+ 		return;
+ 
+-	cb = kzalloc(sizeof(*cb), GFP_KERNEL);
++	/* Each callback reads the latest snapshot. Reuse only our own
++	 * pending callback on this task, never one already running.
++	 */
++	cb = task_work_cancel(current, ksu_track_throne_tw_func);
++	if (!cb)
++		cb = kzalloc(sizeof(*cb), GFP_KERNEL);
+ 	if (!cb) {
+ 		pr_warn("defer track_throne: alloc failed, skipping event\n");
+ 		return;
+@@ -89,21 +96,21 @@ static KSU_DECL_FSNOTIFY_OPS(ksu_handle_inode_event)
  	return 0;
  }
  
@@ -46,7 +64,7 @@ index ac385a49fd3497650e1cc2bb1560523578d286d9..3a22e1b8f4cae68f0c59592d22810aa6
  static int add_mark_on_inode(struct inode *inode, u32 mask,
  			     struct fsnotify_mark **out)
  {
-@@ -130,7 +132,7 @@ static int add_mark_on_inode(struct inode *inode, u32 mask,
+@@ -130,7 +137,7 @@ static int add_mark_on_inode(struct inode *inode, u32 mask,
  
  	if (ret) {
  		fsnotify_put_mark(m);
@@ -55,7 +73,7 @@ index ac385a49fd3497650e1cc2bb1560523578d286d9..3a22e1b8f4cae68f0c59592d22810aa6
  	}
  	*out = m;
  	return 0;
-@@ -138,22 +140,33 @@ static int add_mark_on_inode(struct inode *inode, u32 mask,
+@@ -138,22 +145,33 @@ static int add_mark_on_inode(struct inode *inode, u32 mask,
  
  static int watch_one_dir(struct watch_dir *wd)
  {
@@ -68,7 +86,7 @@ index ac385a49fd3497650e1cc2bb1560523578d286d9..3a22e1b8f4cae68f0c59592d22810aa6
 +	if (wd->mark)
 +		return 0;
 +
-+	ret = kern_path(wd->path, LOOKUP_FOLLOW, &path);
++	ret = kern_path(wd->path, LOOKUP_FOLLOW | LOOKUP_DIRECTORY, &path);
  	if (ret) {
  		pr_info("path not ready: %s (%d)\n", wd->path, ret);
  		return ret;
@@ -97,7 +115,7 @@ index ac385a49fd3497650e1cc2bb1560523578d286d9..3a22e1b8f4cae68f0c59592d22810aa6
  	pr_info("watching %s\n", wd->path);
  	return 0;
  }
-@@ -182,26 +195,42 @@ static struct watch_dir g_adb_watch = { .path = "/data/adb",
+@@ -182,26 +200,44 @@ static struct watch_dir g_adb_watch = { .path = "/data/adb",
  
  int ksu_observer_init(void)
  {
@@ -136,6 +154,8 @@ index ac385a49fd3497650e1cc2bb1560523578d286d9..3a22e1b8f4cae68f0c59592d22810aa6
 +		pr_warn("observer incomplete (system=%d, adb=%d)\n", ret, adb_ret);
 +	else
 +		pr_info("observer init done\n");
++	if (!ret)
++		ret = adb_ret;
 +out:
 +	mutex_unlock(&observer_lock);
 +	return ret;

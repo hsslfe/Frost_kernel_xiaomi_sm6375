@@ -1,0 +1,398 @@
+diff --git a/kernel/Kconfig b/kernel/Kconfig
+index 946966dc..13bbd784 100644
+--- a/kernel/Kconfig
++++ b/kernel/Kconfig
+@@ -73,3 +73,62 @@ config KSU_SYSCALL_TABLE_HOOK
+ endchoice
+ 
+ endmenu
++
++menu "KernelSU SUSFS"
++
++config KSU_SUSFS
++	bool "SUSFS support"
++	depends on KSU=y && KSU_MANUAL_HOOK && THREAD_INFO_IN_TASK
++	default n
++
++config KSU_SUSFS_SUS_PATH
++	bool "Hide user-defined paths"
++	depends on KSU_SUSFS
++	default y
++
++config KSU_SUSFS_SUS_MOUNT
++	bool "Hide suspicious mounts"
++	depends on KSU_SUSFS
++	default y
++
++config KSU_SUSFS_SUS_KSTAT
++	bool "Spoof kstat of user-defined paths"
++	depends on KSU_SUSFS
++	default y
++
++config KSU_SUSFS_SPOOF_UNAME
++	bool "Spoof uname"
++	depends on KSU_SUSFS
++	default y
++
++config KSU_SUSFS_ENABLE_LOG
++	bool "SUSFS kernel log"
++	depends on KSU_SUSFS
++	default y
++
++config KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
++	bool "Hide KernelSU and SUSFS symbols from kallsyms"
++	depends on KSU_SUSFS
++	default y
++
++config KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
++	bool "Spoof /proc/cmdline"
++	depends on KSU_SUSFS
++	default y
++
++config KSU_SUSFS_OPEN_REDIRECT
++	bool "Redirect opens of selected paths"
++	depends on KSU_SUSFS
++	default y
++
++config KSU_SUSFS_SUS_MAP
++	bool "Hide selected mappings from proc maps"
++	depends on KSU_SUSFS
++	default y
++
++config KSU_SUSFS_PRIORITY_UID_FILTER
++	bool "Filter getpriority and ioprio probing"
++	depends on KSU_SUSFS
++	default y
++
++endmenu
+diff --git a/kernel/core/init.c b/kernel/core/init.c
+index 9be09872..1ddfb1e6 100644
+--- a/kernel/core/init.c
++++ b/kernel/core/init.c
+@@ -100,6 +100,10 @@ bool ksu_bundled = false;
+ module_param_named(bundled, ksu_bundled, bool, 0);
+ #endif
+ 
++#ifdef CONFIG_KSU_SUSFS
++#include <linux/susfs.h>
++#endif
++
+ int __init kernelsu_init(void)
+ {
+ #ifdef KSU_MANAGER_PACKAGE
+@@ -149,6 +153,10 @@ int __init kernelsu_init(void)
+ 
+ 	ksu_supercalls_init();
+ 
++#ifdef CONFIG_KSU_SUSFS
++	susfs_init();
++#endif
++
+ 	ksu_app_profile_init();
+ 
+ 	if (ksu_late_loaded) {
+diff --git a/kernel/hook/setuid_hook.c b/kernel/hook/setuid_hook.c
+index fa766df2..f05bed16 100644
+--- a/kernel/hook/setuid_hook.c
++++ b/kernel/hook/setuid_hook.c
+@@ -25,6 +25,31 @@
+ #include "hook/hook_manager.h"
+ #include "feature/kernel_umount.h"
+ #include "compat/kernel_compat.h"
++#ifdef CONFIG_KSU_SUSFS
++#include <linux/susfs_def.h>
++#include <linux/workqueue.h>
++#include "selinux/selinux.h"
++
++extern struct work_struct susfs_extra_works;
++
++/*
++ * Mark zygote children that must not see root traces. This does not depend
++ * on any module being mounted, unlike the unmount itself.
++ */
++static void ksu_susfs_mark_umounted(uid_t new_uid)
++{
++	if (!is_zygote(current_cred()))
++		return;
++	if (!is_isolated_process(new_uid) &&
++	    !((is_appuid(new_uid) || new_uid == WEBVIEW_ZYGOTE_UID) &&
++	      ksu_uid_should_umount(new_uid)))
++		return;
++
++	susfs_set_current_proc_umounted();
++	/* No-op if the work is already queued. */
++	schedule_work(&susfs_extra_works);
++}
++#endif
+ 
+ int ksu_handle_setresuid(uid_t old_uid, uid_t new_uid)
+ {
+@@ -67,6 +92,9 @@ int ksu_handle_setresuid(uid_t old_uid, uid_t new_uid)
+ 
+     // Handle kernel umount
+     ksu_handle_umount(old_uid, new_uid);
++#ifdef CONFIG_KSU_SUSFS
++    ksu_susfs_mark_umounted(new_uid);
++#endif
+ 
+     return 0;
+ }
+diff --git a/kernel/selinux/rules.c b/kernel/selinux/rules.c
+index b7a40522..83b6f536 100644
+--- a/kernel/selinux/rules.c
++++ b/kernel/selinux/rules.c
+@@ -263,6 +263,9 @@ do_stop_machine:
+ out_reset_avc:
+ 	smp_mb();
+ 	reset_avc_cache();
++#ifdef CONFIG_KSU_SUSFS
++	susfs_cache_sids();
++#endif
+ #endif
+ }
+ 
+diff --git a/kernel/selinux/selinux.c b/kernel/selinux/selinux.c
+index 258ca819..55eb2e7e 100644
+--- a/kernel/selinux/selinux.c
++++ b/kernel/selinux/selinux.c
+@@ -285,3 +285,27 @@ void escape_to_root_for_adb_root(void)
+     }
+     commit_creds(cred);
+ }
++
++#ifdef CONFIG_KSU_SUSFS
++u32 susfs_ksu_sid __read_mostly;
++u32 susfs_priv_app_sid __read_mostly;
++
++static void susfs_cache_one_sid(const char *context, u32 *sid)
++{
++	int err = security_secctx_to_secid(context, strlen(context), sid);
++
++	if (err)
++		pr_warn("susfs: no SID for %s: %d\n", context, err);
++}
++
++void susfs_cache_sids(void)
++{
++	susfs_cache_one_sid(KERNEL_SU_CONTEXT, &susfs_ksu_sid);
++	susfs_cache_one_sid("u:r:priv_app:s0:c512,c768", &susfs_priv_app_sid);
++}
++
++bool susfs_is_current_ksu_domain(void)
++{
++	return susfs_ksu_sid && current_sid() == susfs_ksu_sid;
++}
++#endif
+diff --git a/kernel/selinux/selinux.h b/kernel/selinux/selinux.h
+index f9f1b757..fb58958f 100644
+--- a/kernel/selinux/selinux.h
++++ b/kernel/selinux/selinux.h
+@@ -67,4 +67,12 @@ void escape_to_root_for_adb_root();
+ 
+ extern u32 ksu_file_sid;
+ 
++#ifdef CONFIG_KSU_SUSFS
++/* Read by the SUSFS hooks in security/selinux/avc.c */
++extern u32 susfs_ksu_sid;
++extern u32 susfs_priv_app_sid;
++bool susfs_is_current_ksu_domain(void);
++void susfs_cache_sids(void);
++#endif
++
+ #endif
+diff --git a/kernel/supercall/dispatch.c b/kernel/supercall/dispatch.c
+index 12e19c52a0fa5367fc5a2b364958926cba52d7ab..8a2b39291951c89904bf680443967767dbf14a12 100644
+--- a/kernel/supercall/dispatch.c
++++ b/kernel/supercall/dispatch.c
+@@ -6,6 +6,9 @@
+ #include <linux/version.h>
+ #include <linux/thread_info.h>
+ 
++#ifdef CONFIG_KSU_SUSFS
++#include <linux/susfs.h>
++#endif
+ #include "uapi/supercall.h"
+ #include "supercall/internal.h"
+ #include "arch.h" // IWYU pragma: keep
+@@ -133,6 +136,9 @@ static int do_report_event(void __user *arg)
+ 			} else {
+ 				pr_info("boot_complete triggered\n");
+ 				on_boot_completed();
++#ifdef CONFIG_KSU_SUSFS
++				susfs_start_sdcard_monitor_fn();
++#endif
+ 			}
+ 		}
+ 		break;
+@@ -1002,8 +1008,9 @@ long ksu_supercall_handle_ioctl(const struct file *filp, unsigned int cmd, void
+ 	for (i = 0; ksu_ioctl_handlers[i].handler; i++) {
+ 		if (cmd == ksu_ioctl_handlers[i].cmd) {
+ 			// Check permission first
+-			if (ksu_ioctl_handlers[i].perm_check &&
+-			    !ksu_ioctl_handlers[i].perm_check() &&
++			if (!ksu_ioctl_handlers[i].perm_check)
++				return -EPERM;
++			if (!ksu_ioctl_handlers[i].perm_check() &&
+ 			    !(ksu_ioctl_handlers[i].allow_su_session &&
+ 			      ksu_is_su_session_fd(filp))) {
+ 				pr_warn("ksu ioctl: permission denied for cmd=0x%x uid=%d\n",
+diff --git a/kernel/supercall/perm.c b/kernel/supercall/perm.c
+index fe61dc78d94300bc87b9ffafff00ae990e4617bb..70cbc5cf439079552943ba93f782567c1702e584 100644
+--- a/kernel/supercall/perm.c
++++ b/kernel/supercall/perm.c
+@@ -7,17 +7,18 @@
+ // Permission check functions
+ bool only_manager(void)
+ {
+-	return is_manager();
++	return uid_eq(current_uid(), current_euid()) && is_manager();
+ }
+ 
+ bool only_root(void)
+ {
+-	return current_uid().val == 0;
++	return uid_eq(current_uid(), GLOBAL_ROOT_UID) &&
++	       uid_eq(current_euid(), GLOBAL_ROOT_UID);
+ }
+ 
+ bool manager_or_root(void)
+ {
+-	return current_uid().val == 0 || is_manager();
++	return only_root() || only_manager();
+ }
+ 
+ bool always_allow(void)
+@@ -27,6 +28,7 @@ bool always_allow(void)
+ 
+ bool allowed_for_su(void)
+ {
+-	bool is_allowed = is_manager() || ksu_is_allow_uid_for_current(current_uid().val);
+-	return is_allowed;
++	if (!uid_eq(current_uid(), current_euid()))
++		return false;
++	return is_manager() || ksu_is_allow_uid_for_current(current_uid().val);
+ }
+diff --git a/kernel/supercall/supercall.c b/kernel/supercall/supercall.c
+index 9c7ac7bb85316cdb184960d6cb679ea07dc1b998..38017fce6b85abb6514147c60d64760b55fe38df 100644
+--- a/kernel/supercall/supercall.c
++++ b/kernel/supercall/supercall.c
+@@ -120,6 +120,59 @@ static void ksu_install_fd_tw_func(struct callback_head *cb)
+     kfree(tw);
+ }
+ 
++#ifdef CONFIG_KSU_SUSFS
++#include <linux/susfs.h>
++
++#define SUSFS_CMD(id, fn)	\
++	case id:		\
++		fn(arg);	\
++		break
++
++/* Requests from the ksu_susfs userspace tool. */
++static void ksu_susfs_handle_cmd(unsigned int cmd, void __user **arg)
++{
++	switch (cmd) {
++#ifdef CONFIG_KSU_SUSFS_SUS_PATH
++	SUSFS_CMD(CMD_SUSFS_ADD_SUS_PATH, susfs_add_sus_path);
++	SUSFS_CMD(CMD_SUSFS_ADD_SUS_PATH_LOOP, susfs_add_sus_path_loop);
++	SUSFS_CMD(CMD_SUSFS_SET_SUS_PATH_UID_FILTER, susfs_set_sus_path_uid_filter);
++#endif
++#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
++	SUSFS_CMD(CMD_SUSFS_HIDE_SUS_MNTS_FOR_NON_SU_PROCS, susfs_set_hide_sus_mnts_for_non_su_procs);
++#endif
++#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
++	SUSFS_CMD(CMD_SUSFS_ADD_SUS_KSTAT, susfs_add_sus_kstat);
++	SUSFS_CMD(CMD_SUSFS_ADD_SUS_KSTAT_STATICALLY, susfs_add_sus_kstat);
++	SUSFS_CMD(CMD_SUSFS_UPDATE_SUS_KSTAT, susfs_update_sus_kstat);
++#endif
++#ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME
++	SUSFS_CMD(CMD_SUSFS_SET_UNAME, susfs_set_uname);
++#endif
++#ifdef CONFIG_KSU_SUSFS_ENABLE_LOG
++	SUSFS_CMD(CMD_SUSFS_ENABLE_LOG, susfs_enable_log);
++#endif
++#ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
++	SUSFS_CMD(CMD_SUSFS_SET_CMDLINE_OR_BOOTCONFIG, susfs_set_cmdline_or_bootconfig);
++#endif
++#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
++	SUSFS_CMD(CMD_SUSFS_ADD_OPEN_REDIRECT, susfs_add_open_redirect);
++#endif
++#ifdef CONFIG_KSU_SUSFS_SUS_MAP
++	SUSFS_CMD(CMD_SUSFS_ADD_SUS_MAP, susfs_add_sus_map);
++#endif
++#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
++	SUSFS_CMD(CMD_SUSFS_SET_PRIORITY_UID_FILTER, susfs_set_priority_uid_filter);
++#endif
++	SUSFS_CMD(CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING, susfs_set_avc_log_spoofing);
++	SUSFS_CMD(CMD_SUSFS_SHOW_ENABLED_FEATURES, susfs_get_enabled_features);
++	SUSFS_CMD(CMD_SUSFS_SHOW_VARIANT, susfs_show_variant);
++	SUSFS_CMD(CMD_SUSFS_SHOW_VERSION, susfs_show_version);
++	default:
++		break;
++	}
++}
++#endif
++
+ int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,
+ 			  void __user **arg)
+ {
+@@ -131,6 +184,14 @@ int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,
+ 		magic2);
+ #endif
+ 
++#ifdef CONFIG_KSU_SUSFS
++	if (magic2 == SUSFS_MAGIC) {
++		if (only_root())
++			ksu_susfs_handle_cmd(cmd, arg);
++		return 0;
++	}
++#endif
++
+ 	// Check if this is a request to install KSU fd
+ 	if (magic2 == KSU_INSTALL_MAGIC2) {
+ 		struct ksu_install_fd_tw *tw;
+@@ -142,7 +203,7 @@ int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,
+ 		 * the always_allow GET_INFO / CHECK_SAFEMODE ioctls).
+ 		 * Restrict to root, manager, and apps allowed for su.
+ 		 */
+-		if (current_uid().val != 0 && !allowed_for_su())
++		if (!only_root() && !allowed_for_su())
+ 			return 0;
+ 
+ 		tw = kzalloc(sizeof(*tw), GFP_ATOMIC);
+@@ -164,7 +225,7 @@ int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,
+ 
+ 	if (magic2 == CHANGE_MANAGER_UID) {
+ 		// only root is allowed for this command
+-		if (current_uid().val != 0)
++		if (!only_root())
+ 			return 0;
+ 
+ 		pr_info("sys_reboot: ksu_set_manager_appid to: %d\n", cmd);
+@@ -180,7 +241,7 @@ int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,
+ 	
+ 	if (magic2 == GET_SULOG_DUMP_V2) {
+ 		// only root is allowed for this command
+-		if (current_uid().val != 0)
++		if (!only_root())
+ 			return 0;
+ 
+ 		int ret = ksu_sulog_handle_compat_dump((void __user *)*arg);
+@@ -193,7 +254,7 @@ int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,
+ 
+ 	if (magic2 == CHANGE_KSUVER) {
+ 		// only root is allowed for this command
+-		if (current_uid().val != 0)
++		if (!only_root())
+ 			return 0;
+ 
+ 		pr_info("sys_reboot: ksu_change_ksuver to: %d\n", cmd);
+@@ -207,7 +268,7 @@ int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,
+ 	// https://wiki.c2.com/?ThreeStarProgrammer
+ 	if (magic2 == CHANGE_SPOOF_UNAME) {
+ 		// only root is allowed for this command 
+-		if (current_uid().val != 0)
++		if (!only_root())
+ 			return 0;
+ 
+ 		char release_buf[65];
