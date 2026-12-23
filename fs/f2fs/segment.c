@@ -1817,6 +1817,7 @@ static int f2fs_issue_discard(struct f2fs_sb_info *sbi,
 				block_t blkstart, block_t blklen)
 {
 	sector_t start = blkstart, len = 0;
+	const bool multi_device = f2fs_is_multi_device(sbi);
 	struct block_device *bdev;
 	struct seg_entry *se;
 	unsigned int offset;
@@ -1826,7 +1827,7 @@ static int f2fs_issue_discard(struct f2fs_sb_info *sbi,
 	bdev = f2fs_target_device(sbi, blkstart, NULL);
 
 	for (i = blkstart; i < blkstart + blklen; i++, len++) {
-		if (i != start) {
+		if (multi_device && i != start) {
 			struct block_device *bdev2 =
 				f2fs_target_device(sbi, i, NULL);
 
