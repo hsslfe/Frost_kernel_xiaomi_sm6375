@@ -206,9 +206,8 @@ static unsigned int get_next_freq(struct sugov_policy *sg_policy,
 	sg_policy->need_freq_update = false;
 	sg_policy->cached_raw_freq = freq;
 	l_freq = cpufreq_driver_resolve_freq(policy, freq);
-	/* The lower step cannot win at the floor or an exact OPP. */
-	if (l_freq == policy->min || freq == l_freq ||
-	    !policy->freq_table)
+	/* Only look for a lower step if we rounded up above the floor. */
+	if (l_freq == policy->min || freq >= l_freq || !policy->freq_table)
 		return l_freq;
 
 	idx = cpufreq_frequency_table_target(policy, freq, CPUFREQ_RELATION_H);
