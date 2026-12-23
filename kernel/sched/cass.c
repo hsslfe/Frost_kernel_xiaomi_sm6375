@@ -82,8 +82,9 @@ bool cass_cpu_better(const struct cass_cpu_cand *a,
 #define cass_eq(a, b) ({ res = (a) == (b); })
 	long res;
 
-	/* Prefer the CPU that's not overloaded */
-	if (cass_cmp(b->eff_util / b->cap_max, a->eff_util / a->cap_max))
+	/* Both integer ratios are zero when both CPUs are below capacity. */
+	if ((b->eff_util >= b->cap_max || a->eff_util >= a->cap_max) &&
+	    cass_cmp(b->eff_util / b->cap_max, a->eff_util / a->cap_max))
 		goto done;
 
 	/* Prefer the CPU that's less overloaded if they're both overloaded */
