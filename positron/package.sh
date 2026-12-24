@@ -12,7 +12,8 @@ test "$(head -n 1 dist/versions.txt)" = "$(git rev-parse HEAD)" || {
   echo "Build revision changed. Run positron/build.sh again." >&2
   exit 1
 }
-zipfile="$PWD/dist/Positron-KSUNext-SUSFS-veux-r4.zip"
+build_date=$(TZ=Asia/Kolkata date +%d-%m-%y)
+zipfile="$PWD/dist/Positron-KSUNext-SUSFS-veux_${build_date}.zip"
 stage=$(mktemp -d "$PWD/dist/.package.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 git -C "$ak" archive "$rev" META-INF tools LICENSE | tar -x -C "$stage"
