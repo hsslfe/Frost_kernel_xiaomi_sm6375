@@ -1,4 +1,6 @@
 from pathlib import Path
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import subprocess, tempfile, hashlib, struct, zipfile, shutil, os
 from subprocess import run
 root=Path.cwd()
@@ -71,8 +73,15 @@ flash_boot() { echo FLASH; }
     image.write_bytes(bytes(56)+b'ARM\x64'+bytes(2100000))
     check(cmd,t,1)
     stamp()
+    ist = ZoneInfo('Asia/Kolkata')
+    before = datetime.now(ist).strftime('%d-%m-%y')
     check(cmd,t)
-    archive=t/'dist/Positron-KSUNext-SUSFS-veux-r4.zip'
+    after = datetime.now(ist).strftime('%d-%m-%y')
+    archives = list((t/'dist').glob('*.zip'))
+    assert len(archives) == 1, archives
+    archive = archives[0]
+    assert archive.name in {f'Positron-KSUNext-SUSFS-veux_{day}.zip'
+                            for day in (before, after)}, archive.name
     with zipfile.ZipFile(archive) as z:
         assert z.read('Image')==image.read_bytes()
         assert z.read('anykernel.sh')== (root/'positron/anykernel.sh').read_bytes()

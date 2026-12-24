@@ -106,13 +106,14 @@ These checks cannot establish that Android init or the manager ran correctly.
 ## Build
 
 Push a commit to `17-ksunext` to run `.github/workflows/positron-veux.yml`.
-The workflow uses LLVM 18 and `arch/arm64/configs/veux_defconfig`. A successful
-run has two separate artifacts.
+The workflow uses LLVM 18 and `arch/arm64/configs/veux_defconfig` in a clean
+checkout without compiler cache restoration or reuse. A successful run has
+two separate artifacts.
 
-* `Positron-KSUNext-SUSFS-veux-r4.zip` is the recovery package. It contains
+* `Positron-KSUNext-SUSFS-veux_DD-MM-YY.zip` is the recovery package. The date is the packaging day in Indian Standard Time (Asia/Kolkata). It contains
   `META-INF/com/google/android/update-binary`, `anykernel.sh` and `Image`
   directly at the root of the ZIP.
-* `Positron-R4-build-info` contains the log, component versions, configuration,
+* `Positron-build-info` contains the log, component versions, configuration,
   build-time compatibility changes and SHA-256 checksum. It is for inspection
   only. Failed builds may have partial logs.
 
@@ -146,14 +147,15 @@ boot chain, or peripherals. Keep a copy of the original boot image from your
 exact installed build and a tested way to restore it. Back up your data first.
 Do not install during an OTA or slot switch.
 
-Verify the downloaded ZIP against the SHA-256 from the same run. On Windows
-use `Get-FileHash .\Positron-KSUNext-SUSFS-veux-r4.zip -Algorithm SHA256`. On Linux use
-`sha256sum Positron-KSUNext-SUSFS-veux-r4.zip`. Stop if the digest differs. Recovery must
+Verify the downloaded ZIP against the SHA-256 from the same run. Replace
+`DD-MM-YY` in the examples below with the date in the downloaded filename. On Windows
+use `Get-FileHash .\Positron-KSUNext-SUSFS-veux_DD-MM-YY.zip -Algorithm SHA256`. On Linux use
+`sha256sum Positron-KSUNext-SUSFS-veux_DD-MM-YY.zip`. Stop if the digest differs. Recovery must
 support third-party update ZIPs. This package is not signed by LineageOS.
 
 In Lineage Recovery choose **Apply update** and **Apply from ADB**. From the
 computer, with the verified ZIP in the current directory, run
-`adb sideload Positron-KSUNext-SUSFS-veux-r4.zip`. The installer targets the current
+`adb sideload Positron-KSUNext-SUSFS-veux_DD-MM-YY.zip`. The installer targets the current
 slot's boot partition and requires boot header v3. It leaves the existing
 ramdisk in place and does not supply a DTB, DTBO, vendor boot or vbmeta image.
 If recovery rejects the package or the installer reports a failed check,
