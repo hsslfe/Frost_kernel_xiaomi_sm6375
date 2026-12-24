@@ -38,45 +38,17 @@ build information. These tests do not model asynchronous kernel workqueues.
 On the phone, verify package list updates after installing and removing a
 trusted test app. Reboot twice and check the list again.
 
-## Manager seccomp behavior inherited from R3
+## Manager root access
 
-R3 preserves the app filter that Android installs when it starts the
-recognized Manager. R2's Linux 5.4 UID hook explicitly removed that filter.
-R3 removes that action and leaves the driver's Manager descriptor setup
-in place. It neither adds allowed syscalls nor installs a replacement filter.
-If Android supplies no filter, this change cannot create one. The Manager
-APK, the kernel's seccomp implementation and the driver's handling of other
-root-authorized apps and privileged sessions stay unchanged.
+The driver's stock Linux 5.4 UID hook is used unchanged: it removes Android's
+seccomp filter from the recognized Manager, as it does for apps allowed root.
+R3 and early R4 kept that filter. It blocks the `reboot` call that the Manager's
+`ksud` helper uses to open the driver, so the Manager reported "Failed to grant
+root" and `ksud` logged `driver install syscall was blocked by seccomp`.
+The Manager now reports seccomp as disabled, which is expected.
 
-The patch applies to one pinned source file. CI checks its object ID,
-runs the exact UID hook body with host test doubles and a process-local
-seccomp filter, and checks the ARM64 LLVM control flow for direct calls that
-change filtering on the Manager path. R2 must trigger the negative control.
-See `manager-seccomp.txt` in the build information. This is a build-time
-test. The phone still needs runtime checks.
-
-### Device acceptance
-
-Keep R3 (`263466aa`) and a known-good matching boot backup accessible
-off the phone. Use the same official Manager 3.4.2 for comparison.
-
-1. Boot R4, check the kernel release against the GitHub commit and verify
-   SELinux remains Enforcing. Confirm that Manager detects the manual driver.
-2. Check that Manager reports **Filter**. Version 3.4.2 uses
-   [PR_GET_SECCOMP from its own thread](https://github.com/KernelSU-Next/KernelSU-Next/blob/v3.4.2/manager/app/src/main/java/com/rifsxd/ksunext/ui/screen/Home.kt#L1038).
-   An ADB shell's own status measures a different process.
-3. If existing permissions allow inspection, open Manager and use
-   `adb shell pidof com.rifsxd.ksunext` followed by
-   `adb shell grep '^Seccomp:' /proc/PID/status` with the actual numeric PID.
-   Expect 2 for the main thread. A permission error is inconclusive.
-4. Confirm that Manager can open its module list, use its normal shell
-   functions and manage a test app's permissions. A helper process may inherit
-   restrictions and fail even when Manager recognizes the kernel. Reopen
-   Manager and repeat after a reboot. Avoid changing modules while testing.
-
-If the phone fails to boot or Manager loses functionality, restore the prior
-known-good boot backup or sideload the previously tested R3 kernel on the
-same ROM and slot. Record the exact failure before making other changes.
+After flashing, open the Manager and check that the root warning is gone and the
+module list loads. This change has not been tested on a phone.
 
 ## Manager compatibility
 

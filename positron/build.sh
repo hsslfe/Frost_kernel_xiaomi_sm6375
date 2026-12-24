@@ -32,7 +32,6 @@ test "$(git -C KernelSU-Next rev-parse HEAD)" = "$base"
 bash positron/prepare-uapi.sh --revert
 bash positron/prepare-susfs.sh --revert
 bash positron/tests/apk-scan.sh | tee dist/apk-scan.txt
-bash positron/prepare-manager.sh
 bash positron/prepare-observer.sh
 bash positron/check-snapshot.sh | tee dist/snapshot.txt
 bash positron/prepare-susfs.sh
@@ -42,7 +41,6 @@ gcc -std=gnu11 -Wall -Werror -fsyntax-only -IKernelSU-Next positron/tests/uapi.c
 bash positron/tests/observer.sh | tee dist/observer.txt
 bash positron/tests/status.sh | tee dist/status.txt
 bash positron/tests/guardrails.sh | tee dist/guardrails.txt
-bash positron/tests/manager-seccomp.sh | tee dist/manager-seccomp.txt
 export KBUILD_BUILD_USER=Positron KBUILD_BUILD_HOST=veux
 export KBUILD_BUILD_TIMESTAMP="$(git log -1 --format=%cD)"
 {
@@ -78,9 +76,6 @@ grep -q '^int path_umount(' fs/namespace.c
 # Fail early on wrong prototypes or missing calls before doing a full link.
 make "${args[@]}" -j"$(nproc)" fs/{exec,open,stat,read_write}.o kernel/reboot.o drivers/input/input.o
 bash positron/verify-hooks.sh "$out" | tee dist/manual-hooks.txt
-# Check before the full link too, so a regression fails fast.
-llvm-dis -o - "$out/drivers/kernelsu/hook/setuid_hook.o" |
-  python3 positron/tests/manager-ir.py
 git diff --stat
 git diff --submodule=diff > dist/compatibility-diff.txt
 free -h
@@ -89,9 +84,6 @@ test -s "$out/arch/arm64/boot/Image"
 test -s "$out/drivers/kernelsu/built-in.a"
 test -s "$out/fs/susfs.o"
 grep -Eq ' [tT] susfs_init$' "$out/System.map"
-# Check the objects from the final build as well as the earlier source test.
-llvm-dis -o - "$out/drivers/kernelsu/hook/setuid_hook.o" |
-  python3 positron/tests/manager-ir.py | tee -a dist/manager-seccomp.txt
 test -s "$out/kernel/seccomp.o"
 test -s "$out/drivers/kernelsu/manager/pkg_observer.o"
 test "$(git -C KernelSU-Next hash-object kernel/manager/pkg_observer.c)" = 6574b56281287b228f7181fab2421fb6d5faa7a5
