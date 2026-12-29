@@ -416,6 +416,8 @@ struct batt_chg {
 	int input_batt_current_max;
 	int input_batt_current_now;
 	int input_suspend;
+	bool usb_data_pause;
+	bool usb_data_paused;
 	int battery_cv;
 	int cv_flag;
 	int battery_temp;
@@ -1117,6 +1119,20 @@ int get_jeita_lcd_on_off(void)
 	return g_batt_chg->lcd_on;
 }
 
+/* Only a configured USB data session on a standard downstream port may
+ * inhibit battery charging. Leave the input path and fast chargers alone.
+ */
+static bool usb_data_should_pause(struct batt_chg *chg, int type)
+{
+	if (!READ_ONCE(chg->usb_data_pause) || chg->otg_enable ||
+	    chg->pd_active || chg->pd_auth || chg->is_pps_on ||
+	    chg->fastcharge_mode || chg->vbus_voltage > 5500)
+		return false;
+
+	return (type == POWER_SUPPLY_TYPE_USB || type == POWER_SUPPLY_TYPE_USB_CDP) &&
+		type == chg->real_type;
+}
+
 static int sw_battery_jeita(struct batt_chg *chg)
 {
 	int en = 0;
@@ -1124,6 +1140,7 @@ static int sw_battery_jeita(struct batt_chg *chg)
 	int temp;
 	int type = 0;
 	int type_cur = 0;
+	bool pause;
 	int input_cur = 0;
 
 	if(!chg)
@@ -1267,6 +1284,7 @@ static int sw_battery_jeita(struct batt_chg *chg)
 	if(!chg->batt_id)
 		cur = min(1999, cur);
 	batt_get_iio_channel(chg, CP_MASTER, CHARGE_PUMP_CHARGING_ENABLED, &chg->is_pps_on);
+	pause = usb_data_should_pause(chg, type);
 	if(chg->is_pps_on) {
 		if(chg->pd_auth)
 			chg->charge_voltage_max = 4480000;
@@ -1286,8 +1304,14 @@ static int sw_battery_jeita(struct batt_chg *chg)
 		} else {
 			chg->high_temp_flag = 0;
 		}
+		if (pause)
+			en = 0;
 		batt_set_iio_channel(chg, MAIN, MAIN_CHARGING_ENABLED, en);
 		batt_set_iio_channel(chg, MAIN, MAIN_CHAGER_CURRENT, cur);
+	}
+	if (READ_ONCE(chg->usb_data_paused) != pause) {
+		WRITE_ONCE(chg->usb_data_paused, pause);
+		power_supply_changed(chg->batt_psy);
 	}
 	batt_set_iio_channel(chg, MAIN, MAIN_INPUT_CURRENT_SETTLED, input_cur);
 	pr_err("temp = %d,input_cur %d curr=%d, en %d, is_pps %d,mtbf_current %d, type %d cv_flag %d , input_limit_flag %d\n",
@@ -1564,6 +1588,8 @@ static int batt_psy_get_prop(struct power_supply *psy,
 			else
 				pval->intval = POWER_SUPPLY_STATUS_DISCHARGING;
 		}
+		if (READ_ONCE(chg->usb_data_paused) && usb_data_should_pause(chg, rc))
+			pval->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
 		if (chg->charge_done && chg->ui_soc == 100)
 			pval->intval = POWER_SUPPLY_STATUS_FULL;
 		if(chg->usb_temp > 680 && pval->intval == POWER_SUPPLY_STATUS_CHARGING)
@@ -2085,7 +2111,9 @@ static void batt_chg_main(struct work_struct *work)
 		}
 		sw_battery_jeita(chg);
 		sw_battery_set_cv(chg);
-		if (chg->real_type == POWER_SUPPLY_TYPE_USB || chg->real_type == POWER_SUPPLY_TYPE_USB_CDP)
+		if (!READ_ONCE(chg->usb_data_paused) &&
+		    (chg->real_type == POWER_SUPPLY_TYPE_USB ||
+		     chg->real_type == POWER_SUPPLY_TYPE_USB_CDP))
 			sw_battery_recharge(chg);
 		chg->power_supply_count = 0;
 		power_supply_changed(chg->usb_psy);
@@ -2648,6 +2676,36 @@ static ssize_t input_suspend_store(struct class *c,
 }
 static CLASS_ATTR_RW(input_suspend);
 
+/* Volatile Android USB policy. Re-evaluate JEITA on both edges instead of
+ * forcing the charger on when the session ends.
+ */
+static ssize_t usb_data_pause_show(struct class *c,
+		struct class_attribute *attr, char *buf)
+{
+	struct batt_chg *chg = container_of(c, struct batt_chg, battery_class);
+
+	return scnprintf(buf, PAGE_SIZE, "%d\n", READ_ONCE(chg->usb_data_pause));
+}
+
+static ssize_t usb_data_pause_store(struct class *c,
+		struct class_attribute *attr, const char *buf, size_t count)
+{
+	struct batt_chg *chg = container_of(c, struct batt_chg, battery_class);
+	bool pause;
+
+	if (kstrtobool(buf, &pause))
+		return -EINVAL;
+	if (chg->shutdown_flag || get_boot_mode())
+		return -ENODEV;
+
+	if (READ_ONCE(chg->usb_data_pause) != pause) {
+		WRITE_ONCE(chg->usb_data_pause, pause);
+		mod_delayed_work(system_wq, &chg->batt_chg_work, 0);
+	}
+	return count;
+}
+static CLASS_ATTR_RW(usb_data_pause);
+
 static ssize_t battery_name_show(struct class *c,
 					struct class_attribute *attr, char *buf)
 {
@@ -2887,6 +2945,7 @@ static struct attribute *battery_class_attrs[] = {
 	&class_attr_stopcharging_test.attr,
 	&class_attr_startcharging_test.attr,
 	&class_attr_input_suspend.attr,
+	&class_attr_usb_data_pause.attr,
 	&class_attr_quick_charge_type.attr,
 	&class_attr_apdo_max.attr,
 	&class_attr_typec_mode.attr,
@@ -3480,13 +3539,13 @@ static int batt_chg_probe(struct platform_device *pdev)
 		goto cleanup;
 	}
 
+	INIT_DEFERRABLE_WORK(&batt_chg->batt_chg_work, batt_chg_main);
 	rc = wt_init_dev_class(batt_chg);
 	if (rc < 0) {
 		pr_err("Couldn't initialize batt psy rc=%d\n", rc);
 		goto cleanup;
 	}
 
-	INIT_DEFERRABLE_WORK(&batt_chg->batt_chg_work, batt_chg_main);
 	INIT_DEFERRABLE_WORK(&batt_chg->usb_therm_work, usb_therm);
 	INIT_DEFERRABLE_WORK(&batt_chg->usb_type_work, batt_usb_type);
 
