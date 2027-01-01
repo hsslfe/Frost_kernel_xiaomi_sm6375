@@ -14,6 +14,11 @@ static identity real, effective;
 #define uid_eq(x, y) ((x).val == (y).val)
 #define is_manager() (real.val == 10010)
 #define ksu_is_allow_uid_for_current(id) ((id) == 10020)
+#define KERNEL_VERSION(a,b,c) (((a)<<16) + ((b)<<8) + (c))
+#define LINUX_VERSION_CODE KERNEL_VERSION(5,4,255)
+#define KSU_COMPAT_USE_SELINUX_STATE 1
+static int policy_result;
+#define avc_has_perm(state, sid, target, cls, perm, audit) (policy_result)
 #include "access.inc"
 
 static void permissions(void)
@@ -31,6 +36,11 @@ static void permissions(void)
 			assert(always_allow());
 		}
 	}
+	policy_result = -EACCES;
+	assert(!require_load_policy_perm());
+	policy_result = 0;
+	assert(require_load_policy_perm());
+	puts("PASS SELinux policy permission results");
 	puts("PASS 25 real and effective identity combinations");
 }
 

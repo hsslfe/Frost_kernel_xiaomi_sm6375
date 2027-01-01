@@ -1,29 +1,28 @@
 # Positron for Xiaomi veux and peux
 
-The `17-ksunext` branch tracks Positron 5.4.302 with the official KernelSU Next
-legacy driver pinned at `465490a26667ba4cf00b3be975a7e28e53978829`. The regular
-v3.4.2 kernel driver targets newer kernels. See the [upstream compatibility
-discussion](https://github.com/KernelSU-Next/KernelSU-Next/issues/1774).
-This is a built-in driver with manager authentication and app profiles.
+This branch builds Positron 5.4.302 with the built-in KernelSU Next
+[legacy driver](https://github.com/KernelSU-Next/KernelSU-Next/commit/aff55cb161b41be6668079b32db9b8609c7640fa).
+It targets non-GKI kernels and uses manual hooks, Manager authentication
+and app profiles. The driver reports its upstream tag and commit count
+(`v3.4.0-legacy`, 33337 at this pin).
 
 ## SUSFS
 
 SUSFS v2.4.0 is built in. The kernel side comes from the 5.4 patch in
 [JackA1ltman/NonGKI_Kernel_Build_2nd](https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd)
 (commit `9cf4a5c`), with the `/proc/*/fdinfo` hunk adapted to this tree.
-`positron/susfs-ksu.patch` connects it to the pinned driver, so the driver
-revision and UAPI 5 stay the same. `positron/prepare-susfs.sh` applies it.
+`positron/susfs-ksu.patch` connects it to the pinned driver and preserves
+the upstream UAPI 7 headers. `positron/prepare-susfs.sh` applies it.
 
 Control SUSFS with a userspace module whose `ksu_susfs` tool matches v2.4.0.
 Hiding of root mounts from processes without root and AVC log spoofing are
 on from boot. The stock Manager has no SUSFS screen. Hiding paths and files still needs rules
 from the tool. A successful build does not show that hiding works on a phone.
 
-## R4 package observer stability tests
+## Package observer stability tests
 
-R4 is a test build based on R3 (`263466aa`). It uses the same driver revision,
-Manager interface, device configuration and recovery installer. The package
-observer now supplies Positron 5.4's required mark cleanup callback. It publishes
+The upstream observer supplies the mark cleanup callback required by
+Positron 5.4. The local patch serializes setup and teardown. It publishes
 a watch only after a successful registration, keeps the original error code
 and retries only missing watches on repeated initialization. A failure on
 either directory reports an incomplete setup. At boot completion the driver
@@ -31,8 +30,8 @@ checks the current package list once to reconcile changes missed before
 the watches were registered.
 
 The build runs `positron/tests/observer.sh` against the actual watcher functions
-with simulated kernel objects. It checks that the original code lacks the
-callback, injects lookup, memory allocation and registration failures and runs
+with simulated kernel objects. It tests a fixture without the
+cleanup callback, injects lookup, memory allocation and registration failures and runs
 four threads against initialization and teardown. See `observer.txt` in the
 build information. These tests do not model asynchronous kernel workqueues.
 On the phone, verify package list updates after installing and removing a
@@ -52,18 +51,23 @@ module list loads. This change has not been tested on a phone.
 
 ## Manager compatibility
 
-The stock [v3.4.2 manager](https://github.com/KernelSU-Next/KernelSU-Next/releases/tag/v3.4.2)
-uses UAPI 5. The [next legacy revision](https://github.com/KernelSU-Next/KernelSU-Next/commit/0b17f24246db5c80c056b92c15bcad2b77f1276e)
-changes that interface to 6. This build keeps the last UAPI 5 revision and
-takes three stability fixes from legacy `e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a`
-for init.rc path resolution, file references and SELinux memory allocation.
-The build checks the three files against the donor revision and the UAPI
-against the base revision. It does not override the version or manager key.
+Use the standard [KernelSU Next v3.5.0 Manager](https://github.com/KernelSU-Next/KernelSU-Next/releases/tag/v3.5.0)
+(`KernelSU_Next_v3.5.0_33808-release.apk`). Its UAPI 7 matches this
+driver. Earlier UAPI 5 or 6 Managers can report a version mismatch.
+The driver keeps the upstream signing key and version checks. Its new UID
+policy snapshot and notification interfaces are checked on both native
+and 32-bit ARM builds. Host tests cover undersized buffers and copy errors.
+
+Two upstream differences matter for this device. The legacy driver omits
+the optional fastbootd rescue request. Its manual backend has no consumer
+for the preinit runner and advertises no preinit support. Positron skips
+staging the unused runner in memory. Modules requiring that early boot
+phase need a different backend.
 
 ## Integration retained from R2
 
 An earlier build loaded the driver but reported zero of four dynamic hooks
-installed. R4 retains the driver's [manual integration mode](https://kernelsu-next.github.io/webpage/pages/how-to-integrate-for-non-gki.html)
+installed. This branch retains the driver's [manual integration mode](https://kernelsu-next.github.io/webpage/pages/how-to-integrate-for-non-gki.html)
 with the API of the pinned revision. The shared exec path handles native and
 compat calls. The init read handler is limited to PID 1, the safe-mode
 handler to volume down, and the driver checks its own manager requests.
@@ -79,7 +83,7 @@ These checks cannot establish that Android init or the manager ran correctly.
 
 Push a commit to `17-ksunext` to run `.github/workflows/positron-veux.yml`.
 The workflow uses LLVM 18 and `arch/arm64/configs/veux_defconfig` in a clean
-checkout without compiler cache restoration or reuse. A successful run has
+checkout with an LLVM 18 compiler cache restored by GitHub Actions. A successful run has
 two separate artifacts.
 
 * `Positron-KSUNext-SUSFS-veux_DD-MM-YY.zip` is the recovery package. The date is the packaging day in Indian Standard Time (Asia/Kolkata). It contains

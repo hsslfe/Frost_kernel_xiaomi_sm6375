@@ -1,8 +1,8 @@
 diff --git a/kernel/manager/apk_sign.c b/kernel/manager/apk_sign.c
-index 262a924882ccd7d6727637b2c55f4eeddafed1c6..ca2a8546ac6ca111d7ae98e36c705ea92fee4f4c 100644
+index 50b59e270eaf938a79492fcfb0ea289e3f870f1d..45713a4042bb052b5016db76ed0f87549daa152d 100644
 --- a/kernel/manager/apk_sign.c
 +++ b/kernel/manager/apk_sign.c
-@@ -140,10 +140,52 @@ static bool check_block(struct file *fp, loff_t *pos, loff_t block_end, unsigned
+@@ -141,10 +141,52 @@ static bool check_block(struct file *fp, loff_t *pos, loff_t block_end, unsigned
  	hash_str[SHA256_DIGEST_SIZE * 2] = '\0';
  
  	bin2hex(hash_str, digest, SHA256_DIGEST_SIZE);
@@ -56,7 +56,7 @@ index 262a924882ccd7d6727637b2c55f4eeddafed1c6..ca2a8546ac6ca111d7ae98e36c705ea9
  static __always_inline bool check_v2_signature(char *path,
                                                 unsigned expected_size,
                                                 const char *expected_sha256)
-@@ -165,67 +207,9 @@ static __always_inline bool check_v2_signature(char *path,
+@@ -166,67 +208,9 @@ static __always_inline bool check_v2_signature(char *path,
  	}
  
  	file_size = generic_file_llseek(fp, 0, SEEK_END);
@@ -125,7 +125,7 @@ index 262a924882ccd7d6727637b2c55f4eeddafed1c6..ca2a8546ac6ca111d7ae98e36c705ea9
  	// reject ZIP64 before looking for a signing block
  	if (eocd_offset >= 20) {
  		pos = eocd_offset - 20;
-@@ -284,7 +268,8 @@ static __always_inline bool check_v2_signature(char *path,
+@@ -285,7 +269,8 @@ static __always_inline bool check_v2_signature(char *path,
  			goto invalid;
  
  		if (id == 0x7109871au) {

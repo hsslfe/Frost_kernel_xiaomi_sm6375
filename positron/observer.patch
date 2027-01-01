@@ -1,5 +1,5 @@
 diff --git a/kernel/manager/pkg_observer.c b/kernel/manager/pkg_observer.c
-index ac385a49fd3497650e1cc2bb1560523578d286d9..6574b56281287b228f7181fab2421fb6d5faa7a5 100644
+index f0d01b29e787379953a8333368636a8c243ff728..dd8d701d088dd03fc466f5ac5cd717f71e831051 100644
 --- a/kernel/manager/pkg_observer.c
 +++ b/kernel/manager/pkg_observer.c
 @@ -1,5 +1,6 @@
@@ -35,36 +35,7 @@ index ac385a49fd3497650e1cc2bb1560523578d286d9..6574b56281287b228f7181fab2421fb6
  	if (!cb) {
  		pr_warn("defer track_throne: alloc failed, skipping event\n");
  		return;
-@@ -89,21 +96,21 @@ static KSU_DECL_FSNOTIFY_OPS(ksu_handle_inode_event)
- 	return 0;
- }
- 
-+/* fsnotify_final_mark_destroy() calls this for unattached marks too. */
-+static void m_free(struct fsnotify_mark *m)
-+{
-+	kfree(m);
-+}
-+
- static const struct fsnotify_ops ksu_ops = {
- #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 9, 0)
- 	.handle_inode_event = ksu_handle_inode_event,
- #else
- 	.handle_event = ksu_handle_inode_event,
- #endif
-+	.free_mark = m_free,
- };
- 
--static void __maybe_unused m_free(struct fsnotify_mark *m)
--{
--	if (m) {
--		kfree(m);
--	}
--}
--
- static int add_mark_on_inode(struct inode *inode, u32 mask,
- 			     struct fsnotify_mark **out)
- {
-@@ -130,7 +137,7 @@ static int add_mark_on_inode(struct inode *inode, u32 mask,
+@@ -131,7 +138,7 @@ static int add_mark_on_inode(struct inode *inode, u32 mask,
  
  	if (ret) {
  		fsnotify_put_mark(m);
@@ -73,7 +44,7 @@ index ac385a49fd3497650e1cc2bb1560523578d286d9..6574b56281287b228f7181fab2421fb6
  	}
  	*out = m;
  	return 0;
-@@ -138,22 +145,33 @@ static int add_mark_on_inode(struct inode *inode, u32 mask,
+@@ -139,22 +146,33 @@ static int add_mark_on_inode(struct inode *inode, u32 mask,
  
  static int watch_one_dir(struct watch_dir *wd)
  {
@@ -115,7 +86,7 @@ index ac385a49fd3497650e1cc2bb1560523578d286d9..6574b56281287b228f7181fab2421fb6
  	pr_info("watching %s\n", wd->path);
  	return 0;
  }
-@@ -182,26 +200,44 @@ static struct watch_dir g_adb_watch = { .path = "/data/adb",
+@@ -183,34 +201,44 @@ static struct watch_dir g_adb_watch = { .path = "/data/adb",
  
  int ksu_observer_init(void)
  {
@@ -163,9 +134,17 @@ index ac385a49fd3497650e1cc2bb1560523578d286d9..6574b56281287b228f7181fab2421fb6
  
  void __exit ksu_observer_exit(void)
  {
+-	if (IS_ERR_OR_NULL(g))
+-		return;
 -	unwatch_one_dir(&g_adb_watch);
 -	unwatch_one_dir(&g_watch);
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
+-	/* Native teardown drains delayed mark destruction before module exit. */
+-	fsnotify_destroy_group(g);
+-#else
 -	fsnotify_put_group(g);
+-#endif
+-	g = NULL;
 -	pr_info("observer exit done\n");
 +	mutex_lock(&observer_lock);
 +	if (g) {

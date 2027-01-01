@@ -1,5 +1,5 @@
 diff --git a/kernel/Kconfig b/kernel/Kconfig
-index 946966dc..13bbd784 100644
+index 946966dc33edb766e3794781d65a4c0990fdf327..13bbd784ec91e33eb2c23368bed50d9ea30631ce 100644
 --- a/kernel/Kconfig
 +++ b/kernel/Kconfig
 @@ -73,3 +73,62 @@ config KSU_SYSCALL_TABLE_HOOK
@@ -66,10 +66,10 @@ index 946966dc..13bbd784 100644
 +
 +endmenu
 diff --git a/kernel/core/init.c b/kernel/core/init.c
-index 9be09872..1ddfb1e6 100644
+index acda13d88a284bef334fd6205123ce93ad639329..7a1a87586d2faa395d92551557020a046e042698 100644
 --- a/kernel/core/init.c
 +++ b/kernel/core/init.c
-@@ -100,6 +100,10 @@ bool ksu_bundled = false;
+@@ -103,6 +103,10 @@ bool ksu_bundled = false;
  module_param_named(bundled, ksu_bundled, bool, 0);
  #endif
  
@@ -80,7 +80,7 @@ index 9be09872..1ddfb1e6 100644
  int __init kernelsu_init(void)
  {
  #ifdef KSU_MANAGER_PACKAGE
-@@ -149,6 +153,10 @@ int __init kernelsu_init(void)
+@@ -154,6 +158,10 @@ int __init kernelsu_init(void)
  
  	ksu_supercalls_init();
  
@@ -91,8 +91,21 @@ index 9be09872..1ddfb1e6 100644
  	ksu_app_profile_init();
  
  	if (ksu_late_loaded) {
+@@ -197,7 +205,11 @@ int __init kernelsu_init(void)
+ 
+ 		ksu_ksud_init();
+ 
+-		ksu_preinit_init();
++		/* The legacy manual backend has no runner consumer. Avoid
++		 * pinning a shmem file until exit on a built-in kernel.
++		 */
++		if (!IS_ENABLED(CONFIG_KSU_MANUAL_HOOK))
++			ksu_preinit_init();
+ 
+ 		ksu_file_wrapper_init();
+ 	}
 diff --git a/kernel/hook/setuid_hook.c b/kernel/hook/setuid_hook.c
-index fa766df2..f05bed16 100644
+index 3dddf9374059c9338b95a0536d84c5c070dd5d7c..2aaa27797ddc6af8f025446e071c42d7b6e5dfb9 100644
 --- a/kernel/hook/setuid_hook.c
 +++ b/kernel/hook/setuid_hook.c
 @@ -25,6 +25,31 @@
@@ -127,7 +140,7 @@ index fa766df2..f05bed16 100644
  
  int ksu_handle_setresuid(uid_t old_uid, uid_t new_uid)
  {
-@@ -67,6 +92,9 @@ int ksu_handle_setresuid(uid_t old_uid, uid_t new_uid)
+@@ -71,6 +96,9 @@ int ksu_handle_setresuid(uid_t old_uid, uid_t new_uid)
  
      // Handle kernel umount
      ksu_handle_umount(old_uid, new_uid);
@@ -138,10 +151,10 @@ index fa766df2..f05bed16 100644
      return 0;
  }
 diff --git a/kernel/selinux/rules.c b/kernel/selinux/rules.c
-index b7a40522..83b6f536 100644
+index 22f65a0b8d4dc61e21ed7899396639ffa184d05d..796f97f8a30aad36682df59acc890a9ece47edd8 100644
 --- a/kernel/selinux/rules.c
 +++ b/kernel/selinux/rules.c
-@@ -263,6 +263,9 @@ do_stop_machine:
+@@ -272,6 +272,9 @@ do_stop_machine:
  out_reset_avc:
  	smp_mb();
  	reset_avc_cache();
@@ -152,7 +165,7 @@ index b7a40522..83b6f536 100644
  }
  
 diff --git a/kernel/selinux/selinux.c b/kernel/selinux/selinux.c
-index 258ca819..55eb2e7e 100644
+index 258ca8196e62db10ba49533a29b65d68763b779c..55eb2e7eb0cf115446a979584081be66567da4a3 100644
 --- a/kernel/selinux/selinux.c
 +++ b/kernel/selinux/selinux.c
 @@ -285,3 +285,27 @@ void escape_to_root_for_adb_root(void)
@@ -184,7 +197,7 @@ index 258ca819..55eb2e7e 100644
 +}
 +#endif
 diff --git a/kernel/selinux/selinux.h b/kernel/selinux/selinux.h
-index f9f1b757..fb58958f 100644
+index f9f1b75748624ad48d3fb11d3449b99b8f830da4..fb58958f7ba4019302c4f0437251477c00f4686e 100644
 --- a/kernel/selinux/selinux.h
 +++ b/kernel/selinux/selinux.h
 @@ -67,4 +67,12 @@ void escape_to_root_for_adb_root();
@@ -201,10 +214,10 @@ index f9f1b757..fb58958f 100644
 +
  #endif
 diff --git a/kernel/supercall/dispatch.c b/kernel/supercall/dispatch.c
-index 12e19c52a0fa5367fc5a2b364958926cba52d7ab..8a2b39291951c89904bf680443967767dbf14a12 100644
+index 5f9cd7c8a85994980b0c271852d5b0c5171aa3bd..6829aa21dc0315819b032c286afeaddd19cde983 100644
 --- a/kernel/supercall/dispatch.c
 +++ b/kernel/supercall/dispatch.c
-@@ -6,6 +6,9 @@
+@@ -9,6 +9,9 @@
  #include <linux/version.h>
  #include <linux/thread_info.h>
  
@@ -214,7 +227,7 @@ index 12e19c52a0fa5367fc5a2b364958926cba52d7ab..8a2b39291951c89904bf680443967767
  #include "uapi/supercall.h"
  #include "supercall/internal.h"
  #include "arch.h" // IWYU pragma: keep
-@@ -133,6 +136,9 @@ static int do_report_event(void __user *arg)
+@@ -139,6 +142,9 @@ static int do_report_event(void __user *arg)
  			} else {
  				pr_info("boot_complete triggered\n");
  				on_boot_completed();
@@ -224,7 +237,7 @@ index 12e19c52a0fa5367fc5a2b364958926cba52d7ab..8a2b39291951c89904bf680443967767
  			}
  		}
  		break;
-@@ -1002,8 +1008,9 @@ long ksu_supercall_handle_ioctl(const struct file *filp, unsigned int cmd, void
+@@ -1105,8 +1111,9 @@ long ksu_supercall_handle_ioctl(const struct file *filp, unsigned int cmd, void
  	for (i = 0; ksu_ioctl_handlers[i].handler; i++) {
  		if (cmd == ksu_ioctl_handlers[i].cmd) {
  			// Check permission first
@@ -235,12 +248,12 @@ index 12e19c52a0fa5367fc5a2b364958926cba52d7ab..8a2b39291951c89904bf680443967767
 +			if (!ksu_ioctl_handlers[i].perm_check() &&
  			    !(ksu_ioctl_handlers[i].allow_su_session &&
  			      ksu_is_su_session_fd(filp))) {
- 				pr_warn("ksu ioctl: permission denied for cmd=0x%x uid=%d\n",
+ 				pr_warn_ratelimited("ksu ioctl: permission denied for cmd=0x%x uid=%d\n",
 diff --git a/kernel/supercall/perm.c b/kernel/supercall/perm.c
-index fe61dc78d94300bc87b9ffafff00ae990e4617bb..70cbc5cf439079552943ba93f782567c1702e584 100644
+index 08640bc091d82eb28bc12dd4592fa81fb2a4fdba..2b41feadc4c3f6e91875a7bcd68de0ae018e0350 100644
 --- a/kernel/supercall/perm.c
 +++ b/kernel/supercall/perm.c
-@@ -7,17 +7,18 @@
+@@ -9,12 +9,13 @@
  // Permission check functions
  bool only_manager(void)
  {
@@ -255,6 +268,9 @@ index fe61dc78d94300bc87b9ffafff00ae990e4617bb..70cbc5cf439079552943ba93f782567c
 +	       uid_eq(current_euid(), GLOBAL_ROOT_UID);
  }
  
+ bool require_load_policy_perm(void)
+@@ -31,7 +32,7 @@ bool require_load_policy_perm(void)
+ 
  bool manager_or_root(void)
  {
 -	return current_uid().val == 0 || is_manager();
@@ -262,7 +278,7 @@ index fe61dc78d94300bc87b9ffafff00ae990e4617bb..70cbc5cf439079552943ba93f782567c
  }
  
  bool always_allow(void)
-@@ -27,6 +28,7 @@ bool always_allow(void)
+@@ -41,6 +42,7 @@ bool always_allow(void)
  
  bool allowed_for_su(void)
  {

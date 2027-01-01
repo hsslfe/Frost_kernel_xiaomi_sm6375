@@ -10,25 +10,11 @@ flock -n 9 || { echo "Build or packaging already in progress" >&2; exit 1; }
 rm -f dist/verified-image.sha256
 head=$(git rev-parse HEAD)
 test -f drivers/kernelsu/Kbuild
-test "$(git -C KernelSU-Next rev-parse HEAD)" = "$(git rev-parse HEAD:KernelSU-Next)"
-# Last legacy revision before UAPI 6. The v3.4.2 release manager uses 5.
-base=465490a26667ba4cf00b3be975a7e28e53978829
-fixes=e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a
+# The non-GKI legacy pin includes the previous stability backports and UAPI 7.
+base=aff55cb161b41be6668079b32db9b8609c7640fa
+test "$(git rev-parse HEAD:KernelSU-Next)" = "$base"
 test "$(git -C KernelSU-Next rev-parse HEAD)" = "$base"
-(
-  cd KernelSU-Next
-  git cat-file -e "$fixes^{commit}" 2>/dev/null || git fetch origin "$fixes"
-  # Keep upstream fixes for bind-mounted init.rc, a file reference
-  # leak and allocation under the policy lock. Leave the UAPI intact.
-  paths=(kernel/runtime/ksud_integration.c kernel/infra/file_wrapper.c kernel/selinux/sepolicy.c)
-  if ! git diff --quiet "$fixes" -- "${paths[@]}"; then
-    git diff --exit-code "$base" -- "${paths[@]}"
-    git diff "$base" "$fixes" -- "${paths[@]}" | git apply -
-  fi
-  git diff --exit-code "$fixes" -- "${paths[@]}"
-  git diff --exit-code "$base" -- uapi
-  grep -qx '#define KERNEL_SU_UAPI_VERSION 5' uapi/supercall.h
-)
+git -C KernelSU-Next diff --exit-code "$base" -- uapi
 bash positron/prepare-uapi.sh --revert
 bash positron/prepare-susfs.sh --revert
 bash positron/tests/apk-scan.sh | tee dist/apk-scan.txt
@@ -46,7 +32,7 @@ export KBUILD_BUILD_TIMESTAMP="$(git log -1 --format=%cD)"
 {
   git rev-parse HEAD
   git -C KernelSU-Next log -1 --format='%H %D'
-  echo "KernelSU Next Manager v3.4.2 / UAPI 5, stability fixes from $fixes"
+  echo "KernelSU Next legacy $base / UAPI 7 / Manager v3.5.0"
   clang --version
   ld.lld --version
 } | tee dist/versions.txt
@@ -72,6 +58,11 @@ for target in aarch64-linux-gnu armv7a-linux-gnueabi; do
 done
 make "${args[@]}" -j"$(nproc)" security/selinux/
 make "${args[@]}" -j"$(nproc)" drivers/kernelsu/
+# Fail if the legacy build silently disabled preinit or omitted UID policy.
+for obj in preinit/runner.elf preinit/blob.o preinit/preinit.o policy/uid_policy.o; do
+  test -s "$out/drivers/kernelsu/$obj" || { echo "Missing $obj" >&2; exit 1; }
+done
+readelf -h "$out/drivers/kernelsu/preinit/runner.elf" | grep -E 'Machine: +AArch64'
 grep -q '^int path_umount(' fs/namespace.c
 # Fail early on wrong prototypes or missing calls before doing a full link.
 make "${args[@]}" -j"$(nproc)" fs/{exec,open,stat,read_write}.o kernel/reboot.o drivers/input/input.o
@@ -86,7 +77,7 @@ test -s "$out/fs/susfs.o"
 grep -Eq ' [tT] susfs_init$' "$out/System.map"
 test -s "$out/kernel/seccomp.o"
 test -s "$out/drivers/kernelsu/manager/pkg_observer.o"
-test "$(git -C KernelSU-Next hash-object kernel/manager/pkg_observer.c)" = 6574b56281287b228f7181fab2421fb6d5faa7a5
+test "$(git -C KernelSU-Next hash-object kernel/manager/pkg_observer.c)" = dd8d701d088dd03fc466f5ac5cd717f71e831051
 git -C KernelSU-Next diff --exit-code "$base" -- uapi
 git -C KernelSU-Next diff --check -- kernel/manager/pkg_observer.c
 sha256sum positron/observer.patch >> dist/observer.txt

@@ -88,7 +88,53 @@ static bool ksu_get_allow_list(int *ids, u16 capacity, u16 *count,
 	return true;
 }
 
+/* Simulate a two-entry profile table behind the real UAPI 7 copy handler. */
+typedef uint32_t u32;
+#define U16_MAX UINT16_MAX
+#define min_t(t, a, b) ((t)(a) < (t)(b) ? (t)(a) : (t)(b))
+#define u64_to_user_ptr(ptr) ((void *)(uintptr_t)(ptr))
+static int ksu_get_uid_policy_snapshot(struct ksu_get_uid_policy_snapshot_cmd *cmd,
+				       struct ksu_uid_policy *entries)
+{
+	cmd->generation = 7;
+	cmd->count = 2;
+	cmd->manager_appid = 10010;
+	if (cmd->capacity < cmd->count)
+		return -ENOSPC;
+	entries[0] = (struct ksu_uid_policy){ .uid = 10020, .allow_su = 1 };
+	entries[1] = (struct ksu_uid_policy){ .uid = 10030 };
+	return 0;
+}
+
 #include "handlers.inc"
+
+static void snapshots(void)
+{
+	struct ksu_uid_policy entries[2] = {0};
+	struct ksu_get_uid_policy_snapshot_cmd cmd = { .entries = (uintptr_t)entries };
+
+	assert(ksu_uid_policy_get_snapshot(NULL) == -EFAULT);
+	cmd.reserved[2] = 1;
+	assert(ksu_uid_policy_get_snapshot(&cmd) == -EINVAL);
+	cmd.reserved[2] = 0;
+	assert(ksu_uid_policy_get_snapshot(&cmd) == -ENOSPC);
+	assert(cmd.count == 2 && cmd.generation == 7 && cmd.manager_appid == 10010);
+	cmd.capacity = 1;
+	assert(ksu_uid_policy_get_snapshot(&cmd) == -ENOSPC && !entries[0].uid);
+	cmd.capacity = UINT32_MAX;
+	fail_alloc = true;
+	assert(ksu_uid_policy_get_snapshot(&cmd) == -ENOMEM);
+	fail_alloc = false;
+	for (int i = 1; i <= 2; i++) {
+		fail_write = writes + i;
+		assert(ksu_uid_policy_get_snapshot(&cmd) == -EFAULT && !live);
+	}
+	fail_write = 0;
+	assert(!ksu_uid_policy_get_snapshot(&cmd) && !live);
+	assert(entries[0].uid == 10020 && entries[0].allow_su);
+	assert(entries[1].uid == 10030 && !entries[1].allow_su);
+	puts("PASS UID policy size queries, reserved fields, allocation limits and copy faults");
+}
 
 static void queries(void)
 {
@@ -161,8 +207,10 @@ int main(int argc, char **argv)
 {
 	(void)argv;
 	ksu_late_loaded = argc > 1;
-	if (!ksu_late_loaded)
+	if (!ksu_late_loaded) {
 		queries();
+		snapshots();
+	}
 	assert(do_report_event(NULL) == -EFAULT);
 	for (int epoch = 1; epoch <= 2; epoch++) {
 		burst(EVENT_POST_FS_DATA);

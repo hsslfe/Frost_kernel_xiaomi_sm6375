@@ -17,12 +17,13 @@ compile() {
       -fsanitize=address,undefined -fno-sanitize-recover=all -pthread \
       -I"$tmp" positron/tests/observer.c -o "$tmp/test"
 }
-git -C KernelSU-Next show "HEAD:$file" > "$tmp/original.c"
-compile "$tmp/original.c" -Wno-unused-but-set-variable
+# Exercise the missing-callback regression with an explicit negative fixture.
+sed '/^[[:space:]]*\.free_mark = m_free,/d' "KernelSU-Next/$file" > "$tmp/no-free.c"
+compile "$tmp/no-free.c" -Wno-unused-function
 ret=0
 "$tmp/test" || ret=$?
 test "$ret" = 42
-echo "PASS missing 5.4 cleanup callback detected in R3"
+echo "PASS missing 5.4 cleanup callback detected"
 compile "KernelSU-Next/$file"
 "$tmp/test"
 
