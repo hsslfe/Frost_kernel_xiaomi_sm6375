@@ -1,5 +1,5 @@
 diff --git a/kernel/manager/throne_tracker.c b/kernel/manager/throne_tracker.c
-index 0066b9cae2ccf2fdce044e10e2b94a7dc42734d4..36a66038cbf390f93517884701fe182d3df44bfe 100644
+index 0066b9cae2ccf2fdce044e10e2b94a7dc42734d4..af258632e908a28a835067930eab88f00b523417 100644
 --- a/kernel/manager/throne_tracker.c
 +++ b/kernel/manager/throne_tracker.c
 @@ -6,6 +6,7 @@
@@ -10,7 +10,7 @@ index 0066b9cae2ccf2fdce044e10e2b94a7dc42734d4..36a66038cbf390f93517884701fe182d
  #include <linux/string.h>
  #include <linux/types.h>
  #include <linux/version.h>
-@@ -39,7 +40,6 @@ void ksu_set_manager_appid(uid_t appid)
+@@ -39,15 +40,15 @@ void ksu_set_manager_appid(uid_t appid)
  
  #define DATA_PATH_LEN 384 // 384 is enough for /data/app/<package>/base.apk
  
@@ -18,7 +18,17 @@ index 0066b9cae2ccf2fdce044e10e2b94a7dc42734d4..36a66038cbf390f93517884701fe182d
  static char manager_pkg[KSU_MAX_PACKAGE_NAME];
  
  #define SYSTEM_PACKAGES_LIST_PATH "/data/system/packages.list"
-@@ -87,9 +87,9 @@ static void crown_manager(const char *apk, struct list_head *uid_data)
+ 
+ struct uid_data {
+ 	struct list_head list;
++	struct uid_data *next_uid;
+ 	u32 uid;
+-	char package[KSU_MAX_PACKAGE_NAME];
++	char package[];
+ };
+ 
+ static void crown_manager(const char *apk, struct list_head *uid_data)
+@@ -87,9 +88,9 @@ static void crown_manager(const char *apk, struct list_head *uid_data)
  }
  
  struct data_path {
@@ -29,7 +39,7 @@ index 0066b9cae2ccf2fdce044e10e2b94a7dc42734d4..36a66038cbf390f93517884701fe182d
  };
  
  struct apk_path_hash {
-@@ -103,7 +103,7 @@ static struct list_head apk_path_hash_list = LIST_HEAD_INIT(apk_path_hash_list);
+@@ -103,7 +104,7 @@ static struct list_head apk_path_hash_list = LIST_HEAD_INIT(apk_path_hash_list);
  struct my_dir_context {
  	struct dir_context ctx;
  	struct list_head *data_path_list;
@@ -38,7 +48,7 @@ index 0066b9cae2ccf2fdce044e10e2b94a7dc42734d4..36a66038cbf390f93517884701fe182d
  	void *private_data;
  	int depth;
  };
-@@ -145,38 +145,42 @@ FILLDIR_RETURN_TYPE my_actor(struct dir_context *ctx, const char *name,
+@@ -145,38 +146,42 @@ FILLDIR_RETURN_TYPE my_actor(struct dir_context *ctx, const char *name,
  	struct my_dir_context *my_ctx =
  		container_of(ctx, struct my_dir_context, ctx);
  	char dirpath[DATA_PATH_LEN];
@@ -89,7 +99,7 @@ index 0066b9cae2ccf2fdce044e10e2b94a7dc42734d4..36a66038cbf390f93517884701fe182d
  			}
  			return FILLDIR_ACTOR_STOP;
  		}
-@@ -188,6 +192,7 @@ FILLDIR_RETURN_TYPE my_actor(struct dir_context *ctx, const char *name,
+@@ -188,6 +193,7 @@ FILLDIR_RETURN_TYPE my_actor(struct dir_context *ctx, const char *name,
  void search_manager(const char *path, int depth, struct list_head *uid_data)
  {
  	int i, stop = 0;
@@ -97,7 +107,7 @@ index 0066b9cae2ccf2fdce044e10e2b94a7dc42734d4..36a66038cbf390f93517884701fe182d
  	struct list_head data_path_list;
  	INIT_LIST_HEAD(&data_path_list);
  	unsigned long data_app_magic = 0;
-@@ -200,7 +205,6 @@ void search_manager(const char *path, int depth, struct list_head *uid_data)
+@@ -200,7 +206,6 @@ void search_manager(const char *path, int depth, struct list_head *uid_data)
  
  	// First depth
  	struct data_path data;
@@ -105,7 +115,7 @@ index 0066b9cae2ccf2fdce044e10e2b94a7dc42734d4..36a66038cbf390f93517884701fe182d
  	data.depth = depth;
  	list_add_tail(&data.list, &data_path_list);
  
-@@ -211,18 +215,20 @@ void search_manager(const char *path, int depth, struct list_head *uid_data)
+@@ -211,18 +216,20 @@ void search_manager(const char *path, int depth, struct list_head *uid_data)
  		struct data_path *pos, *n;
  
  		list_for_each_entry_safe (pos, n, &data_path_list, list) {
@@ -129,7 +139,7 @@ index 0066b9cae2ccf2fdce044e10e2b94a7dc42734d4..36a66038cbf390f93517884701fe182d
  				goto skip_iterate;
  			}
  
-@@ -230,8 +236,8 @@ void search_manager(const char *path, int depth, struct list_head *uid_data)
+@@ -230,8 +237,8 @@ void search_manager(const char *path, int depth, struct list_head *uid_data)
  			if (!data_app_magic) {
  				if (file->f_inode->i_sb->s_magic) {
  					data_app_magic = file->f_inode->i_sb->s_magic;
@@ -140,7 +150,7 @@ index 0066b9cae2ccf2fdce044e10e2b94a7dc42734d4..36a66038cbf390f93517884701fe182d
  				} else {
  					filp_close(file, NULL);
  					goto skip_iterate;
-@@ -240,25 +246,28 @@ void search_manager(const char *path, int depth, struct list_head *uid_data)
+@@ -240,25 +247,28 @@ void search_manager(const char *path, int depth, struct list_head *uid_data)
  
  			if (file->f_inode->i_sb->s_magic != data_app_magic) {
  				pr_info("%s: skip: %s magic: 0x%lx expected: 0x%lx\n",
@@ -173,7 +183,7 @@ index 0066b9cae2ccf2fdce044e10e2b94a7dc42734d4..36a66038cbf390f93517884701fe182d
  			stop = 1;
  			crown_manager(candidate_path, uid_data);
  
-@@ -269,6 +278,9 @@ void search_manager(const char *path, int depth, struct list_head *uid_data)
+@@ -269,6 +279,9 @@ void search_manager(const char *path, int depth, struct list_head *uid_data)
  		}
  	}
  
@@ -183,10 +193,47 @@ index 0066b9cae2ccf2fdce044e10e2b94a7dc42734d4..36a66038cbf390f93517884701fe182d
  	// Remove stale cached APK entries
  	list_for_each_entry_safe (pos, n, &apk_path_hash_list, list) {
  		if (!pos->exists) {
-@@ -294,11 +306,125 @@ static bool is_uid_exist(uid_t uid, char *package, void *data)
+@@ -294,11 +307,165 @@ static bool is_uid_exist(uid_t uid, char *package, void *data)
  	return exist;
  }
  
++/* The snapshot is immutable while the policy mutex is held. Build
++ * the index before taking that mutex and retain list ownership of rows.
++ */
++#define PACKAGE_BUCKETS 256
++static bool is_uid_indexed(uid_t uid, char *package, void *data)
++{
++	struct uid_data **buckets = data;
++	struct uid_data *row;
++	u32 appid = uid % PER_USER_RANGE;
++
++	for (row = buckets[appid % PACKAGE_BUCKETS]; row; row = row->next_uid) {
++		if (row->uid == appid && !strncmp(row->package, package, KSU_MAX_PACKAGE_NAME))
++			return true;
++	}
++	return false;
++}
++
++static void prune_package_snapshot(struct list_head *list)
++{
++	struct uid_data **buckets, *row;
++
++	buckets = kcalloc(PACKAGE_BUCKETS, sizeof(*buckets),
++			  GFP_KERNEL | __GFP_NORETRY | __GFP_NOWARN);
++	if (!buckets) {
++		ksu_prune_allowlist(is_uid_exist, list);
++		return;
++	}
++	list_for_each_entry(row, list, list) {
++		unsigned int slot = row->uid % PACKAGE_BUCKETS;
++
++		row->next_uid = buckets[slot];
++		buckets[slot] = row;
++	}
++	ksu_prune_allowlist(is_uid_indexed, buckets);
++	kfree(buckets);
++}
++
 +/*
 + * Android 16 Settings writes package, UID and additional metadata per line.
 + * Keep only the first two fields. Never interpret an incomplete snapshot
@@ -220,6 +267,7 @@ index 0066b9cae2ccf2fdce044e10e2b94a7dc42734d4..36a66038cbf390f93517884701fe182d
 +			char ch = block[i];
 +			struct uid_data *entry;
 +			char *uid;
++			size_t bytes;
 +			u32 id;
 +
 +			if (!ch || ch == '\r')
@@ -256,13 +304,15 @@ index 0066b9cae2ccf2fdce044e10e2b94a7dc42734d4..36a66038cbf390f93517884701fe182d
 +			*uid++ = '\0';
 +			if (kstrtou32(uid, 10, &id) || id == (u32)-1)
 +				goto finish;
-+			entry = kzalloc(sizeof(*entry), GFP_KERNEL);
++			/* uid points just past the NUL that replaced the separator. */
++			bytes = uid - prefix;
++			entry = kmalloc(struct_size(entry, package, bytes), GFP_KERNEL);
 +			if (!entry) {
 +				ret = -ENOMEM;
 +				goto finish;
 +			}
 +			entry->uid = id;
-+			strscpy(entry->package, prefix, sizeof(entry->package));
++			memcpy(entry->package, prefix, bytes);
 +			list_add_tail(&entry->list, entries);
 +			used = 0;
 +			spaces = 0;
@@ -310,7 +360,7 @@ index 0066b9cae2ccf2fdce044e10e2b94a7dc42734d4..36a66038cbf390f93517884701fe182d
  	if (IS_ERR(fp)) {
  		pr_err("%s: open " SYSTEM_PACKAGES_LIST_PATH " failed: %ld\n", __func__,
  			PTR_ERR(fp));
-@@ -308,56 +434,20 @@ void track_throne(bool prune_only)
+@@ -308,56 +475,20 @@ void track_throne(bool prune_only)
  	struct list_head uid_list;
  	INIT_LIST_HEAD(&uid_list);
  
@@ -324,23 +374,23 @@ index 0066b9cae2ccf2fdce044e10e2b94a7dc42734d4..36a66038cbf390f93517884701fe182d
 -			break;
 -		if (chr != '\n')
 -			continue;
-+	struct uid_data *np, *n;
-+	int err = -EINVAL;
- 
+-
 -		count = kernel_read(fp, buf, sizeof(buf) - 1, &line_start);
 -		if (count <= 0) {
 -			break;
 -		}
 -		buf[count] = '\0';
-+	if (S_ISREG(file_inode(fp)->i_mode))
-+		err = read_package_snapshot(fp, &uid_list);
++	struct uid_data *np, *n;
++	int err = -EINVAL;
  
 -		struct uid_data *data = kzalloc(sizeof(struct uid_data), GFP_KERNEL);
 -		if (!data) {
 -			filp_close(fp, 0);
 -			goto out;
 -		}
--
++	if (S_ISREG(file_inode(fp)->i_mode))
++		err = read_package_snapshot(fp, &uid_list);
+ 
 -		char *tmp = buf;
 -		const char *delim = " ";
 -		char *package = strsep(&tmp, delim);
@@ -377,7 +427,7 @@ index 0066b9cae2ccf2fdce044e10e2b94a7dc42734d4..36a66038cbf390f93517884701fe182d
  
  	if (prune_only)
  		goto prune;
-@@ -380,7 +470,6 @@ void track_throne(bool prune_only)
+@@ -380,7 +511,6 @@ void track_throne(bool prune_only)
  	}
  
  	if (manager_package_uid == KSU_INVALID_APPID) {
@@ -385,7 +435,7 @@ index 0066b9cae2ccf2fdce044e10e2b94a7dc42734d4..36a66038cbf390f93517884701fe182d
  		if (ksu_is_manager_appid_valid()) {
  			pr_info("manager is uninstalled, invalidate it!\n");
  			ksu_invalidate_manager_uid();
-@@ -396,36 +485,23 @@ void track_throne(bool prune_only)
+@@ -396,41 +526,28 @@ void track_throne(bool prune_only)
  		} else if (unlikely(np->uid != ksu_get_manager_appid())) {
  			// this should not happen in normal android system
  			pr_info("manager uid changed, invalidate it!\n");
@@ -427,6 +477,12 @@ index 0066b9cae2ccf2fdce044e10e2b94a7dc42734d4..36a66038cbf390f93517884701fe182d
  	}
  
  prune:
+ 	// then prune the allowlist
+-	ksu_prune_allowlist(is_uid_exist, &uid_list);
++	prune_package_snapshot(&uid_list);
+ out:
+ 	// free uid_list
+ 	list_for_each_entry_safe (np, n, &uid_list, list) {
 diff --git a/kernel/runtime/boot_event.c b/kernel/runtime/boot_event.c
 index ee7c88a272df7c4b17929a4e0f517e16325c0ac4..fd436d553856997528cfb256ef51365968bb45f0 100644
 --- a/kernel/runtime/boot_event.c
