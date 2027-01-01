@@ -1284,6 +1284,30 @@ out:
 	return lruvec;
 }
 
+/*
+ * The removal is already reflected in the list. On underflow, recover
+ * the affected zone from a short list instead of losing its other pages.
+ * Bound the walk under the IRQ-safe LRU lock and keep the old zero
+ * fallback if we cannot obtain an exact count within one reclaim batch.
+ */
+static noinline unsigned long mem_cgroup_recount_lru(struct lruvec *lruvec,
+						     enum lru_list lru, int zid)
+{
+	unsigned long left = SWAP_CLUSTER_MAX;
+	unsigned long size = 0;
+	struct page *page;
+
+	list_for_each_entry(page, &lruvec->lists[lru], lru) {
+		if (!left)
+			return 0;
+		left--;
+		if (page_zonenum(page) == zid)
+			size += hpage_nr_pages(page);
+	}
+
+	return size;
+}
+
 /**
  * mem_cgroup_update_lru_size - account for adding or removing an lru page
  * @lruvec: mem_cgroup per zone lru vector
@@ -1291,9 +1315,7 @@ out:
  * @zid: zone id of the accounted pages
  * @nr_pages: positive when adding or negative when removing
  *
- * This function must be called under lru_lock, just before a page is added
- * to or just after a page is removed from an lru list (that ordering being
- * so as to allow it to check that lru_size 0 is consistent with list_empty).
+ * Call with the LRU lock held, just before adding or after removing pages.
  */
 void mem_cgroup_update_lru_size(struct lruvec *lruvec, enum lru_list lru,
 				int zid, int nr_pages)
@@ -1308,19 +1330,16 @@ void mem_cgroup_update_lru_size(struct lruvec *lruvec, enum lru_list lru,
 	mz = container_of(lruvec, struct mem_cgroup_per_node, lruvec);
 	lru_size = &mz->lru_zone_size[zid][lru];
 
-	if (nr_pages < 0)
-		*lru_size += nr_pages;
-
-	size = *lru_size;
+	/* Reclaim samples this unsigned counter without taking the LRU lock. */
+	size = *lru_size + nr_pages;
 	if (WARN_ONCE(size < 0,
-		"%s(%p, %d, %d): lru_size %ld\n",
-		__func__, lruvec, lru, nr_pages, size)) {
+		      "%s: memcg %u zone %d lru %d delta %d size %ld empty %d\n",
+		      __func__, mem_cgroup_id(mz->memcg), zid, lru, nr_pages,
+		      size, list_empty(&lruvec->lists[lru]))) {
 		VM_BUG_ON(1);
-		*lru_size = 0;
+		size = mem_cgroup_recount_lru(lruvec, lru, zid);
 	}
-
-	if (nr_pages > 0)
-		*lru_size += nr_pages;
+	WRITE_ONCE(*lru_size, size);
 }
 
 /**

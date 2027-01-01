@@ -983,39 +983,30 @@ static ssize_t gtp_gesture_read(struct file *file, char __user *buf,
 			size_t count, loff_t *pos)
 {
 	struct goodix_ts_core *cd = PDE_DATA(file_inode(file));
-	u8 temp_buf[10] = {0};
+	char value[12];
+	int len;
 
-	snprintf(temp_buf, 10, "%d\n", cd->gesture_enable);
-
-	return simple_read_from_buffer(buf, count, pos, temp_buf, strlen(temp_buf));
+	len = scnprintf(value, sizeof(value), "%d\n",
+			READ_ONCE(cd->gesture_enable));
+	return simple_read_from_buffer(buf, count, pos, value, len);
 }
 
 static ssize_t gtp_gesture_write(struct file *file, const char __user *buf,
-			size_t count, loff_t *pos)
+				 size_t count, loff_t *pos)
 {
 	struct goodix_ts_core *cd = PDE_DATA(file_inode(file));
-	char temp_buf[5] = {0};
-	long temp_val;
+	int enabled, ret;
 
-	if (copy_from_user(temp_buf, buf, count)) {
-		ts_err("read proc input error");
-		return count;
-	}
+	ret = kstrtoint_from_user(buf, count, 10, &enabled);
+	if (ret)
+		return ret;
+	if (enabled != 0 && enabled != 1)
+		return -EINVAL;
 
-	if (kstrtol(temp_buf, 10, &temp_val)) {
-		ts_err("param is invalid");
-		return count;
-	}
-	if (temp_val == 1)
-		cd->gesture_enable = 1;
-	else if (temp_val == 0)
-		cd->gesture_enable = 0;
-	else
-		ts_err("param must 0 or 1");
-
-	ts_info("gesture_enable:%d", cd->gesture_enable);
+	WRITE_ONCE(cd->gesture_enable, enabled);
 	return count;
 }
+
 static const struct file_operations gtp_gesture_ops = {
 	.read = gtp_gesture_read,
 	.write = gtp_gesture_write,
@@ -1049,9 +1040,15 @@ static const struct file_operations goodix_display_inactive_ops = {
 static int goodix_ts_procfs_init(struct goodix_ts_core *core_data)
 {
 	goodix_touch_proc_dir = proc_mkdir(TOUCH_PROC_DIR, NULL);
-	proc_create_data(TOUCH_OS_LOCKDOWN, 0777, goodix_touch_proc_dir, &goodix_lockdown_info_ops, core_data);
-	proc_create_data("tp_info", 0777, NULL, &goodix_fw_version_info_ops, core_data);
-	proc_create_data("tp_gesture", 0777, NULL, &gtp_gesture_ops, core_data);
+	if (goodix_touch_proc_dir)
+		proc_create_data(TOUCH_OS_LOCKDOWN, 0444, goodix_touch_proc_dir,
+				 &goodix_lockdown_info_ops, core_data);
+	core_data->touch_info_entry =
+		proc_create_data("tp_info", 0444, NULL,
+				 &goodix_fw_version_info_ops, core_data);
+	core_data->gesture_entry =
+		proc_create_data("tp_gesture", 0644, NULL,
+				 &gtp_gesture_ops, core_data);
 #if defined(CONFIG_DRM)
 	if (core_data->ts_workqueue)
 		core_data->display_inactive_entry =
@@ -2468,6 +2465,11 @@ static int goodix_ts_remove(struct platform_device *pdev)
 
 	if (goodix_unregister_all_module())
 		return -EBUSY;
+
+	proc_remove(core_data->gesture_entry);
+	proc_remove(core_data->touch_info_entry);
+	proc_remove(goodix_touch_proc_dir);
+	goodix_touch_proc_dir = NULL;
 
 	goodix_fw_update_uninit();
 #ifndef CONFIG_WT_QGKI
