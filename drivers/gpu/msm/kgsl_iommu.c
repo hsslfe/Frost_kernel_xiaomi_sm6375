@@ -1447,6 +1447,11 @@ static void kgsl_iommu_close(struct kgsl_mmu *mmu)
 {
 	struct kgsl_iommu *iommu = _IOMMU_PRIV(mmu);
 
+	if (iommu->user_link) {
+		device_link_del(iommu->user_link);
+		iommu->user_link = NULL;
+	}
+
 	_detach_context(&iommu->user_context);
 	_detach_context(&iommu->lpac_context);
 	_detach_context(&iommu->secure_context);
@@ -2374,19 +2379,22 @@ static int iommu_probe_user_context(struct kgsl_device *device,
 	if (ret)
 		return ret;
 
-	/*
-	 * It is problematic if smmu driver does system suspend before consumer
-	 * device (gpu). Create a device_link between kgsl iommu device and gpu
-	 * device to maintain correct suspend order.
-	 */
-	if (!device_link_add(&device->pdev->dev, &iommu->user_context.pdev->dev,
-				DL_FLAG_AUTOREMOVE_CONSUMER))
-		dev_err(&iommu->user_context.pdev->dev,
-				"Unable to create device link to gpu device\n");
-
 	mmu->defaultpagetable = kgsl_mmu_getpagetable(mmu, KGSL_MMU_GLOBAL_PT);
+	if (IS_ERR(mmu->defaultpagetable))
+		return PTR_ERR(mmu->defaultpagetable);
 
-	return PTR_ERR_OR_ZERO(mmu->defaultpagetable);
+	/*
+	 * KGSL configures the context directly. It has no driver to bind,
+	 * so request only PM ordering and drop the link before depopulation.
+	 */
+	iommu->user_link = device_link_add(&device->pdev->dev,
+					   &iommu->user_context.pdev->dev,
+					   DL_FLAG_STATELESS);
+	if (!iommu->user_link)
+		dev_err(&iommu->user_context.pdev->dev,
+			"Unable to create device link to gpu device\n");
+
+	return 0;
 }
 
 static void iommu_probe_secure_context(struct kgsl_device *device,

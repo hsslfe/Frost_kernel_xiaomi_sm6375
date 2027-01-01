@@ -110,6 +110,8 @@ struct kgsl_iommu_context {
 struct kgsl_iommu {
 	/** @user_context: Container for the user iommu context */
 	struct kgsl_iommu_context user_context;
+	/** @user_link: Suspend ordering between KGSL and the user context */
+	struct device_link *user_link;
 	/** @secure_context: Container for the secure iommu context */
 	struct kgsl_iommu_context secure_context;
 	/** @lpac_context: Container for the LPAC iommu context */
