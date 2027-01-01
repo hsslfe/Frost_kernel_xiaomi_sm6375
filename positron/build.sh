@@ -14,6 +14,7 @@ test -f drivers/kernelsu/Kbuild
 base=aff55cb161b41be6668079b32db9b8609c7640fa
 test "$(git rev-parse HEAD:KernelSU-Next)" = "$base"
 test "$(git -C KernelSU-Next rev-parse HEAD)" = "$base"
+bash positron/prepare-legacy.sh --revert
 git -C KernelSU-Next diff --exit-code "$base" -- uapi
 bash positron/prepare-uapi.sh --revert
 bash positron/prepare-susfs.sh --revert
@@ -22,6 +23,8 @@ bash positron/prepare-observer.sh
 bash positron/check-snapshot.sh | tee dist/snapshot.txt
 bash positron/prepare-susfs.sh
 bash positron/prepare-uapi.sh
+bash positron/prepare-legacy.sh
+bash positron/tests/boot-keys.sh | tee dist/boot-keys.txt
 bash positron/tests/dispatch.sh | tee dist/dispatch.txt
 gcc -std=gnu11 -Wall -Werror -fsyntax-only -IKernelSU-Next positron/tests/uapi.c
 bash positron/tests/observer.sh | tee dist/observer.txt
@@ -78,8 +81,10 @@ grep -Eq ' [tT] susfs_init$' "$out/System.map"
 test -s "$out/kernel/seccomp.o"
 test -s "$out/drivers/kernelsu/manager/pkg_observer.o"
 test "$(git -C KernelSU-Next hash-object kernel/manager/pkg_observer.c)" = dd8d701d088dd03fc466f5ac5cd717f71e831051
-git -C KernelSU-Next diff --exit-code "$base" -- uapi
-git -C KernelSU-Next diff --check -- kernel/manager/pkg_observer.c
+bash positron/prepare-legacy.sh --verify
+git -C KernelSU-Next diff --full-index "$base" -- uapi | \
+  cmp - <(sed -n '/^diff --git a\/uapi\//,$p' positron/legacy-compat.patch)
+git -C KernelSU-Next diff --check "$base" -- kernel uapi
 sha256sum positron/observer.patch >> dist/observer.txt
 grep -Eq ' [bBdDrRtT] ksu_[[:alnum:]_]+' "$out/System.map"
 # Read a single gzip member in memory. No tail | zcat SIGPIPE on trailing sections.

@@ -17,6 +17,9 @@ static int atomic_cmpxchg(atomic_t *target, int old, int next)
 }
 
 static bool ksu_boot_completed;
+#define WRITE_ONCE(var, val) ((var) = (val))
+static int stops;
+static void ksu_stop_input_hook_runtime(void) { stops++; }
 static int error, watches, scans, warnings;
 #define pr_info(...) ((void)0)
 #define pr_warn(...) (++warnings)
@@ -52,7 +55,7 @@ int main(int argc, char **argv)
 		assert(!pthread_create(&threads[i], NULL, notify, NULL));
 	for (int i = 0; i < 8; ++i)
 		assert(!pthread_join(threads[i], NULL));
-	assert(ksu_boot_completed && watches == 1 && scans == 1);
+	assert(ksu_boot_completed && stops == 1 && watches == 1 && scans == 1);
 	assert(warnings == !!error);
 	puts("PASS concurrent boot notifications reconcile packages once");
 }

@@ -11,8 +11,8 @@ and app profiles. The driver reports its upstream tag and commit count
 SUSFS v2.4.0 is built in. The kernel side comes from the 5.4 patch in
 [JackA1ltman/NonGKI_Kernel_Build_2nd](https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd)
 (commit `9cf4a5c`), with the `/proc/*/fdinfo` hunk adapted to this tree.
-`positron/susfs-ksu.patch` connects it to the pinned driver and preserves
-the upstream UAPI 7 headers. `positron/prepare-susfs.sh` applies it.
+`positron/susfs-ksu.patch` connects it to the pinned driver and keeps
+the driver on UAPI 7. `positron/prepare-susfs.sh` applies it.
 
 Control SUSFS with a userspace module whose `ksu_susfs` tool matches v2.4.0.
 Hiding of root mounts from processes without root and AVC log spoofing are
@@ -58,19 +58,38 @@ The driver keeps the upstream signing key and version checks. Its new UID
 policy snapshot and notification interfaces are checked on both native
 and 32-bit ARM builds. Host tests cover undersized buffers and copy errors.
 
-Two upstream differences matter for this device. The legacy driver omits
-the optional fastbootd rescue request. Its manual backend has no consumer
-for the preinit runner and advertises no preinit support. Positron skips
-staging the unused runner in memory. Modules requiring that early boot
-phase need a different backend.
+The manual backend has no consumer for the preinit runner and advertises
+no preinit support. Positron skips staging the unused runner in memory.
+Standard post-fs-data and services modules run at their usual stages.
+
+## Boot recovery
+
+With the matching v3.5.0 daemon installed, press and release the phone's
+Volume Up key three times within five seconds during early kernel boot,
+before post-fs-data. A different key press resets a partial sequence.
+Holding a key or using a USB keyboard cannot request fastbootd. Three
+Volume Down presses request safe mode and take priority over rescue.
+
+The kernel only records the gesture. At post-fs-data the root-only
+`CHECK_FASTBOOTD` command returns the request. The daemon checks dynamic
+partitions and asks Android init to reboot into recovery's fastbootd.
+This depends on a working init, mounted data and a matching
+`/data/adb/ksud`. It cannot recover a boot failure before those are ready.
+It does not unlock, erase or flash partitions. Keep an independent
+recovery path and a known-good boot image.
+
+`positron/legacy-compat.patch` also records new access log events in Unix
+time to match Manager v3.5.0. Existing records keep their older timestamps.
+The build verifies the only UAPI addition is the fastbootd query and
+exercises gesture handling with host-side tests.
 
 ## Integration retained from R2
 
 An earlier build loaded the driver but reported zero of four dynamic hooks
 installed. This branch retains the driver's [manual integration mode](https://kernelsu-next.github.io/webpage/pages/how-to-integrate-for-non-gki.html)
 with the API of the pinned revision. The shared exec path handles native and
-compat calls. The init read handler is limited to PID 1, the safe-mode
-handler to volume down, and the driver checks its own manager requests.
+compat calls. The init read handler is limited to PID 1, the boot-key
+handler to accepted early key transitions, and the driver checks its own manager requests.
 Positron's ordinary reboot permissions are unchanged.
 
 CI inspects six calls in LLVM bitcode and checks the definitions in the

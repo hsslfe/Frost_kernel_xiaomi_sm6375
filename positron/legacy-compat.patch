@@ -1,0 +1,253 @@
+diff --git a/kernel/infra/event_queue.c b/kernel/infra/event_queue.c
+index dd551ca5e64b876608a1092b3d8ecb6dab5c11f2..99b549877cc7036d0c7e6301ee4583119981c548 100644
+--- a/kernel/infra/event_queue.c
++++ b/kernel/infra/event_queue.c
+@@ -154,7 +154,7 @@ int ksu_event_queue_push(struct ksu_event_queue *queue, __u16 type, __u16 flags,
+     }
+ 
+     node->hdr.seq = seq;
+-    node->hdr.ts_ns = ktime_get_ns();
++    node->hdr.ts_ns = ktime_get_real_ns();
+     list_add_tail(&node->list, &queue->pending);
+     queue->queued++;
+     wake = true;
+@@ -236,7 +236,7 @@ static ssize_t ksu_event_queue_read_drop(struct ksu_event_queue *queue, char __u
+     hdr.flags = KSU_EVENT_RECORD_FLAG_INTERNAL;
+     hdr.len = sizeof(info);
+     hdr.seq = queue->dropped_first_seq;
+-    hdr.ts_ns = ktime_get_ns();
++    hdr.ts_ns = ktime_get_real_ns();
+ 
+     info.dropped = queue->dropped_pending;
+     info.first_seq = queue->dropped_first_seq;
+diff --git a/kernel/runtime/boot_event.c b/kernel/runtime/boot_event.c
+index fd436d553856997528cfb256ef51365968bb45f0..147c0ab8157a26f2cbbc9471e283e932aae2c143 100644
+--- a/kernel/runtime/boot_event.c
++++ b/kernel/runtime/boot_event.c
+@@ -114,7 +114,8 @@ void on_boot_completed(void)
+     /* Retry missing watches before reading the current package list. */
+     if (ksu_observer_init())
+         pr_warn("package observer incomplete at boot completion\n");
+-    ksu_boot_completed = true;
++    ksu_stop_input_hook_runtime();
++    WRITE_ONCE(ksu_boot_completed, true);
+     pr_info("on_boot_completed!\n");
+     /* A rename before watch registration will not generate a new event. */
+     track_throne(false);
+diff --git a/kernel/runtime/ksud_boot.h b/kernel/runtime/ksud_boot.h
+index 12f66e4c00e3efc2ae49cfc17b5b219370394606..6a499f213956b9726afb6b5ca390e4e3952b2af1 100644
+--- a/kernel/runtime/ksud_boot.h
++++ b/kernel/runtime/ksud_boot.h
+@@ -8,6 +8,7 @@ void on_module_mounted(void);
+ void on_boot_completed(void);
+ 
+ bool ksu_is_safe_mode(void);
++bool ksu_is_fastbootd_requested(void);
+ 
+ int nuke_ext4_sysfs(const char* mnt);
+ 
+diff --git a/kernel/runtime/ksud_integration.c b/kernel/runtime/ksud_integration.c
+index cb24420d8c3aac845f428e9e3787379f52329abe..462a80f89de4eb98d4fdca3890b80acb8da45b58 100644
+--- a/kernel/runtime/ksud_integration.c
++++ b/kernel/runtime/ksud_integration.c
+@@ -1,3 +1,5 @@
++#include <linux/jiffies.h>
++#include <linux/spinlock.h>
+ #include <linux/rcupdate.h>
+ #include <linux/slab.h>
+ #include <linux/task_work.h>
+@@ -641,60 +643,81 @@ void ksu_handle_sys_read(unsigned int fd)
+     fput(file);
+ }
+ 
+-static unsigned int volumedown_pressed_count = 0;
+-
+-static bool is_volumedown_enough(unsigned int count)
+-{
+-	return count >= 3;
+-}
++/* Serialize physical keys from different input devices with post-fs-data.
++ * No timers, blocking work, or reboot calls run from the input callback.
++ */
++static DEFINE_SPINLOCK(boot_key_lock);
++static unsigned int down_presses, up_taps;
++static unsigned long up_deadline;
++static bool up_held, rescue_requested;
+ 
+ int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code,
+-					int *value)
++				 int *value)
+ {
+-#ifndef KSU_KPROBES_HOOK
+-	if (!ksu_input_hook) {
++	unsigned long flags, now;
++
++	if (*type != EV_KEY || (*value != 0 && *value != 1))
+ 		return 0;
+-	}
+-#endif
+-	if (*type == EV_KEY && *code == KEY_VOLUMEDOWN) {
+-		int val = *value;
+-		pr_info("KEY_VOLUMEDOWN val: %d\n", val);
+-		if (val) {
+-			// key pressed, count it
+-			volumedown_pressed_count += 1;
+-			if (is_volumedown_enough(volumedown_pressed_count)) {
+-				ksu_stop_input_hook_runtime();
++
++	spin_lock_irqsave(&boot_key_lock, flags);
++	if (!ksu_input_hook || down_presses >= 3)
++		goto out;
++
++	if (*code != KEY_VOLUMEUP) {
++		if (*value == 1) {
++			up_taps = 0;
++			up_held = false;
++			if (*code == KEY_VOLUMEDOWN && ++down_presses == 3) {
++				/* Safe mode wins even if rescue was latched first. */
++				rescue_requested = false;
++				WRITE_ONCE(ksu_input_hook, false);
+ 			}
+ 		}
++		goto out;
+ 	}
++	if (rescue_requested)
++		goto out;
+ 
++	now = jiffies;
++	if ((up_taps || up_held) && time_after(now, up_deadline)) {
++		up_taps = 0;
++		up_held = false;
++	}
++	if (*value == 1) {
++		if (!up_taps && !up_held)
++			up_deadline = now + 5 * HZ;
++		up_held = true;
++	} else if (up_held) {
++		up_held = false;
++		if (++up_taps == 3)
++			rescue_requested = true;
++	}
++out:
++	spin_unlock_irqrestore(&boot_key_lock, flags);
+ 	return 0;
+ }
+ 
+-bool ksu_is_safe_mode()
++bool ksu_is_fastbootd_requested(void)
+ {
+-	static bool safe_mode = false;
+-	if (safe_mode) {
+-		// don't need to check again, userspace may call multiple times
+-		return true;
+-	}
+-
+-	if (ksu_late_loaded) {
+-		return false;
+-	}
+-
+-	// stop hook first!
+-	ksu_stop_input_hook_runtime();
++	unsigned long flags;
++	bool requested;
++
++	spin_lock_irqsave(&boot_key_lock, flags);
++	requested = !ksu_input_hook && rescue_requested && !ksu_late_loaded &&
++		    !READ_ONCE(ksu_boot_completed);
++	spin_unlock_irqrestore(&boot_key_lock, flags);
++	return requested;
++}
+ 
+-	pr_info("volumedown_pressed_count: %d\n", volumedown_pressed_count);
+-	if (is_volumedown_enough(volumedown_pressed_count)) {
+-		// pressed over 3 times
+-		pr_info("KEY_VOLUMEDOWN pressed max times, safe mode detected!\n");
+-		safe_mode = true;
+-		return true;
+-	}
++bool ksu_is_safe_mode(void)
++{
++	unsigned long flags;
++	bool safe;
+ 
+-	return false;
++	spin_lock_irqsave(&boot_key_lock, flags);
++	safe = !ksu_late_loaded && down_presses >= 3;
++	spin_unlock_irqrestore(&boot_key_lock, flags);
++	return safe;
+ }
+ 
+ #ifdef KSU_KPROBES_HOOK
+@@ -1068,11 +1091,11 @@ void ksu_stop_input_hook_runtime()
+ 	bool ret = schedule_work(&stop_input_hook_work);
+ 	pr_info("unregister input kprobe: %d!\n", ret);
+ #else
+-	if (!ksu_input_hook) {
+-		return;
+-	}
+-	ksu_input_hook = false;
+-	pr_info("stop input_hook\n");
++	unsigned long flags;
++
++	spin_lock_irqsave(&boot_key_lock, flags);
++	WRITE_ONCE(ksu_input_hook, false);
++	spin_unlock_irqrestore(&boot_key_lock, flags);
+ #endif
+ }
+ 
+diff --git a/kernel/supercall/dispatch.c b/kernel/supercall/dispatch.c
+index 37f62b96ce40f8575a116832948f4693162d924e..a35a802f51e0143173b1bff828a223620c21dc53 100644
+--- a/kernel/supercall/dispatch.c
++++ b/kernel/supercall/dispatch.c
+@@ -195,6 +195,15 @@ static int do_check_safemode(void __user *arg)
+ 	return 0;
+ }
+ 
++static int do_check_fastbootd(void __user *arg)
++{
++	struct ksu_check_fastbootd_cmd cmd = {
++		.requested = ksu_is_fastbootd_requested(),
++	};
++
++	return copy_to_user(arg, &cmd, sizeof(cmd)) ? -EFAULT : 0;
++}
++
+ static int do_new_get_allow_list_common(void __user *arg, bool allow)
+ {
+     struct ksu_new_get_allow_list_cmd cmd;
+@@ -924,6 +933,12 @@ static const struct ksu_ioctl_cmd_map ksu_ioctl_handlers[] = {
+         .handler = do_check_safemode,
+         .perm_check = always_allow
+     },
++    {
++        .cmd = KSU_IOCTL_CHECK_FASTBOOTD,
++        .name = "CHECK_FASTBOOTD",
++        .handler = do_check_fastbootd,
++        .perm_check = only_root
++    },
+     {
+         .cmd = KSU_IOCTL_GET_ALLOW_LIST,
+         .name = "GET_ALLOW_LIST",
+diff --git a/uapi/supercall.h b/uapi/supercall.h
+index 701314f4699b5f8982f815851a3b36ee12fca056..2ebfd900729035000cbf1248904fb068e4db78f5 100644
+--- a/uapi/supercall.h
++++ b/uapi/supercall.h
+@@ -81,6 +81,10 @@ struct ksu_sepolicy_cmd_hdr {
+  * KSU_SEPOLICY_CMD_GENFSCON=3.
+  */
+ 
++struct ksu_check_fastbootd_cmd {
++    __u8 requested;
++};
++
+ struct ksu_check_safemode_cmd {
+     __u8 in_safe_mode; /* Output: true if in safe mode, false otherwise */
+ };
+@@ -262,6 +266,7 @@ struct ksu_lookup_symbols_cmd {
+ #define KSU_IOCTL_GET_SULOG_FD _IOW('K', 20, struct ksu_get_sulog_fd_cmd)
+ #define KSU_IOCTL_DISABLE_ESCAPE_TO_ROOT _IO('K', 21)
+ #define KSU_IOCTL_LOOKUP_SYMBOLS _IOW('K', 22, struct ksu_lookup_symbols_cmd)
++#define KSU_IOCTL_CHECK_FASTBOOTD _IOC(_IOC_READ, 'K', 23, 0)
+ #define KSU_IOCTL_GET_UID_POLICY_SNAPSHOT _IOWR('K', 24, struct ksu_get_uid_policy_snapshot_cmd)
+ #define KSU_IOCTL_GET_UID_POLICY_EVENT_FD _IOW('K', 25, struct ksu_get_uid_policy_event_fd_cmd)
+ #define KSU_IOCTL_GET_HOOK_MODE _IOC(_IOC_READ, 'K', 98, 0)

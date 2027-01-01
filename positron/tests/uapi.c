@@ -34,3 +34,6 @@ _Static_assert(sizeof(struct ksu_uid_policy_event) == 8 &&
 	       sizeof(struct ksu_get_uid_policy_event_fd_cmd) == 16 &&
 	       KSU_IOCTL_GET_UID_POLICY_EVENT_FD == _IOW('K', 25, struct ksu_get_uid_policy_event_fd_cmd),
 	       "UID policy event ABI");
+_Static_assert(sizeof(struct ksu_check_fastbootd_cmd) == 1 &&
+	       KSU_IOCTL_CHECK_FASTBOOTD == _IOC(_IOC_READ, 'K', 23, 0),
+	       "fastbootd request ABI");

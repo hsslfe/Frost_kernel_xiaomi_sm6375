@@ -382,8 +382,14 @@ static void input_handle_event(struct input_dev *dev,
 	int disposition = input_get_disposition(dev, type, code, &value);
 
 #ifdef CONFIG_KSU_MANUAL_HOOK
-	/* Limit the driver's boot safe-mode check to volume-down events. */
-	if (unlikely(type == EV_KEY && code == KEY_VOLUMEDOWN))
+	/* Only accepted key transitions count. Volume Up is the on-board
+	 * gpio-keys button on veux/peux, never a USB or virtual keyboard.
+	 */
+	if (unlikely(type == EV_KEY && (disposition & INPUT_PASS_TO_HANDLERS) &&
+		     value != 2 && READ_ONCE(ksu_input_hook)) &&
+	    (code != KEY_VOLUMEUP ||
+	     (dev->id.bustype == BUS_HOST && dev->dev.parent && dev->phys &&
+	      !strcmp(dev->phys, "gpio-keys/input0"))))
 		ksu_handle_input_handle_event(&type, &code, &value);
 #endif
 
