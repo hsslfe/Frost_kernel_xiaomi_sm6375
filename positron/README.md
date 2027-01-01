@@ -62,6 +62,18 @@ The manual backend has no consumer for the preinit runner and advertises
 no preinit support. Positron skips staging the unused runner in memory.
 Standard post-fs-data and services modules run at their usual stages.
 
+## Profile storage
+
+The loader only schedules migration after reading a complete older file
+and accepting each record. A failed read or rejected profile cancels
+that automatic rewrite. Changes queued before a save starts share a
+single callback. Updates during the write schedule a follow-up.
+
+The file format remains v4. Saves still write in place. An interrupted
+write can lose stored grants. A detected short write attempts to discard
+the incomplete contents of the open file. Review permissions after
+storage errors. See `profiles.txt` in the build information for test results.
+
 ## Boot recovery
 
 With the matching v3.5.0 daemon installed, press and release the phone's

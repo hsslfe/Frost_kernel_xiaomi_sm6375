@@ -25,6 +25,7 @@ bash positron/prepare-susfs.sh
 bash positron/prepare-uapi.sh
 bash positron/prepare-legacy.sh
 bash positron/tests/boot-keys.sh | tee dist/boot-keys.txt
+bash positron/tests/profiles.sh | tee dist/profiles.txt
 bash positron/tests/dispatch.sh | tee dist/dispatch.txt
 gcc -std=gnu11 -Wall -Werror -fsyntax-only -IKernelSU-Next positron/tests/uapi.c
 bash positron/tests/observer.sh | tee dist/observer.txt
