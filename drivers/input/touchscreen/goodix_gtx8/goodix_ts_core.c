@@ -983,39 +983,30 @@ static ssize_t gtp_gesture_read(struct file *file, char __user *buf,
 			size_t count, loff_t *pos)
 {
 	struct goodix_ts_core *cd = PDE_DATA(file_inode(file));
-	u8 temp_buf[10] = {0};
+	char value[12];
+	int len;
 
-	snprintf(temp_buf, 10, "%d\n", cd->gesture_enable);
-
-	return simple_read_from_buffer(buf, count, pos, temp_buf, strlen(temp_buf));
+	len = scnprintf(value, sizeof(value), "%d\n",
+			READ_ONCE(cd->gesture_enable));
+	return simple_read_from_buffer(buf, count, pos, value, len);
 }
 
 static ssize_t gtp_gesture_write(struct file *file, const char __user *buf,
-			size_t count, loff_t *pos)
+				 size_t count, loff_t *pos)
 {
 	struct goodix_ts_core *cd = PDE_DATA(file_inode(file));
-	char temp_buf[5] = {0};
-	long temp_val;
+	int enabled, ret;
 
-	if (copy_from_user(temp_buf, buf, count)) {
-		ts_err("read proc input error");
-		return count;
-	}
+	ret = kstrtoint_from_user(buf, count, 10, &enabled);
+	if (ret)
+		return ret;
+	if (enabled != 0 && enabled != 1)
+		return -EINVAL;
 
-	if (kstrtol(temp_buf, 10, &temp_val)) {
-		ts_err("param is invalid");
-		return count;
-	}
-	if (temp_val == 1)
-		cd->gesture_enable = 1;
-	else if (temp_val == 0)
-		cd->gesture_enable = 0;
-	else
-		ts_err("param must 0 or 1");
-
-	ts_info("gesture_enable:%d", cd->gesture_enable);
+	WRITE_ONCE(cd->gesture_enable, enabled);
 	return count;
 }
+
 static const struct file_operations gtp_gesture_ops = {
 	.read = gtp_gesture_read,
 	.write = gtp_gesture_write,
