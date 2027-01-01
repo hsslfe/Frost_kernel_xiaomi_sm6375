@@ -475,6 +475,8 @@ struct goodix_ts_core {
 	struct notifier_block charger_notif;
 #endif	
 	struct goodix_ts_esd ts_esd;
+	struct proc_dir_entry *touch_info_entry;
+	struct proc_dir_entry *gesture_entry;
 	struct workqueue_struct *ts_workqueue;
 	struct work_struct resume_work;
 	struct work_struct suspend_work;

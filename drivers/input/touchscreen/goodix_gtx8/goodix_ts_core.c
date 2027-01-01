@@ -1040,9 +1040,15 @@ static const struct file_operations goodix_display_inactive_ops = {
 static int goodix_ts_procfs_init(struct goodix_ts_core *core_data)
 {
 	goodix_touch_proc_dir = proc_mkdir(TOUCH_PROC_DIR, NULL);
-	proc_create_data(TOUCH_OS_LOCKDOWN, 0777, goodix_touch_proc_dir, &goodix_lockdown_info_ops, core_data);
-	proc_create_data("tp_info", 0777, NULL, &goodix_fw_version_info_ops, core_data);
-	proc_create_data("tp_gesture", 0777, NULL, &gtp_gesture_ops, core_data);
+	if (goodix_touch_proc_dir)
+		proc_create_data(TOUCH_OS_LOCKDOWN, 0444, goodix_touch_proc_dir,
+				 &goodix_lockdown_info_ops, core_data);
+	core_data->touch_info_entry =
+		proc_create_data("tp_info", 0444, NULL,
+				 &goodix_fw_version_info_ops, core_data);
+	core_data->gesture_entry =
+		proc_create_data("tp_gesture", 0644, NULL,
+				 &gtp_gesture_ops, core_data);
 #if defined(CONFIG_DRM)
 	if (core_data->ts_workqueue)
 		core_data->display_inactive_entry =
@@ -2459,6 +2465,11 @@ static int goodix_ts_remove(struct platform_device *pdev)
 
 	if (goodix_unregister_all_module())
 		return -EBUSY;
+
+	proc_remove(core_data->gesture_entry);
+	proc_remove(core_data->touch_info_entry);
+	proc_remove(goodix_touch_proc_dir);
+	goodix_touch_proc_dir = NULL;
 
 	goodix_fw_update_uninit();
 #ifndef CONFIG_WT_QGKI
