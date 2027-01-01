@@ -1284,6 +1284,30 @@ out:
 	return lruvec;
 }
 
+/*
+ * The removal is already reflected in the list. On underflow, recover
+ * the affected zone from a short list instead of losing its other pages.
+ * Bound the walk under the IRQ-safe LRU lock and keep the old zero
+ * fallback if we cannot obtain an exact count within one reclaim batch.
+ */
+static noinline unsigned long mem_cgroup_recount_lru(struct lruvec *lruvec,
+						     enum lru_list lru, int zid)
+{
+	unsigned long left = SWAP_CLUSTER_MAX;
+	unsigned long size = 0;
+	struct page *page;
+
+	list_for_each_entry(page, &lruvec->lists[lru], lru) {
+		if (!left)
+			return 0;
+		left--;
+		if (page_zonenum(page) == zid)
+			size += hpage_nr_pages(page);
+	}
+
+	return size;
+}
+
 /**
  * mem_cgroup_update_lru_size - account for adding or removing an lru page
  * @lruvec: mem_cgroup per zone lru vector
@@ -1313,7 +1337,7 @@ void mem_cgroup_update_lru_size(struct lruvec *lruvec, enum lru_list lru,
 		      __func__, mem_cgroup_id(mz->memcg), zid, lru, nr_pages,
 		      size, list_empty(&lruvec->lists[lru]))) {
 		VM_BUG_ON(1);
-		size = 0;
+		size = mem_cgroup_recount_lru(lruvec, lru, zid);
 	}
 	WRITE_ONCE(*lru_size, size);
 }
