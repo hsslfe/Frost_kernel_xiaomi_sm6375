@@ -377,6 +377,7 @@ static void qcom_get_related_cpus(int index, struct cpumask *m)
 		if (ret < 0)
 			continue;
 
+		of_node_put(args.np);
 		if (index == args.args[0])
 			cpumask_set_cpu(cpu, m);
 	}
@@ -523,6 +524,7 @@ static int qcom_resources_init(struct platform_device *pdev)
 		if (ret)
 			return ret;
 
+		of_node_put(args.np);
 		if (qcom_freq_domain_map[cpu])
 			continue;
 
