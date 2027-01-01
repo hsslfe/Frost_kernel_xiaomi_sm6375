@@ -775,6 +775,7 @@ void mremap_userfaultfd_complete(struct vm_userfaultfd_ctx *vm_ctx,
 		return;
 
 	if (to & ~PAGE_MASK) {
+		WRITE_ONCE(ctx->mmap_changing, false);
 		userfaultfd_ctx_put(ctx);
 		return;
 	}

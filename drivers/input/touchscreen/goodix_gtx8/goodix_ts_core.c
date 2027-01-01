@@ -1023,12 +1023,41 @@ static const struct file_operations gtp_gesture_ops = {
 	.owner = THIS_MODULE,
 };
 
+#if defined(CONFIG_DRM)
+static ssize_t goodix_display_inactive_write(struct file *file,
+		const char __user *buf, size_t count, loff_t *pos)
+{
+	struct goodix_ts_core *cd = PDE_DATA(file_inode(file));
+	bool inactive;
+	int ret;
+
+	ret = kstrtobool_from_user(buf, count, &inactive);
+	if (ret)
+		return ret;
+
+	WRITE_ONCE(cd->display_inactive, inactive);
+	queue_work(cd->ts_workqueue, &cd->display_state_work);
+	return count;
+}
+
+static const struct file_operations goodix_display_inactive_ops = {
+	.owner = THIS_MODULE,
+	.write = goodix_display_inactive_write,
+};
+#endif
+
 static int goodix_ts_procfs_init(struct goodix_ts_core *core_data)
 {
 	goodix_touch_proc_dir = proc_mkdir(TOUCH_PROC_DIR, NULL);
 	proc_create_data(TOUCH_OS_LOCKDOWN, 0777, goodix_touch_proc_dir, &goodix_lockdown_info_ops, core_data);
 	proc_create_data("tp_info", 0777, NULL, &goodix_fw_version_info_ops, core_data);
 	proc_create_data("tp_gesture", 0777, NULL, &gtp_gesture_ops, core_data);
+#if defined(CONFIG_DRM)
+	if (core_data->ts_workqueue)
+		core_data->display_inactive_entry =
+			proc_create_data("tp_display_inactive", 0600, NULL,
+					 &goodix_display_inactive_ops, core_data);
+#endif
 	return 0;
 }
 #if defined(CONFIG_WT_QGKI)
@@ -1970,38 +1999,43 @@ out:
 }
 
 #if defined(CONFIG_DRM)
-static void goodix_ts_resume_work(struct work_struct *work)
+static void goodix_ts_display_state_work(struct work_struct *work)
 {
-	struct goodix_ts_core *core_data =
-		container_of(work, struct goodix_ts_core, resume_work);
-	goodix_ts_resume(core_data);
-}
+	struct goodix_ts_core *cd = container_of(work, struct goodix_ts_core,
+						 display_state_work);
+	bool inactive = READ_ONCE(cd->display_inactive) ||
+			READ_ONCE(cd->panel_blanked);
 
-static void goodix_ts_suspend_work(struct work_struct *work)
-{
-	struct goodix_ts_core *core_data =
-		container_of(work, struct goodix_ts_core, suspend_work);
-	goodix_ts_suspend(core_data);
+	if (inactive == !!atomic_read(&cd->suspended))
+		return;
+	if (inactive)
+		goodix_ts_suspend(cd);
+	else
+		goodix_ts_resume(cd);
 }
 
 static int drm_notifier_callback(struct notifier_block *self, unsigned long event, void *data)
 {
 	struct goodix_ts_core *core_data = container_of(self, struct goodix_ts_core, drm_notifier);
 	struct drm_panel_notifier *evdata = data;
-	int *blank = evdata->data;
+	int *blank;
 
+	if (!core_data->ts_workqueue || !evdata || !evdata->data)
+		return 0;
+
+	blank = evdata->data;
 	switch (*blank) {
 	case DRM_PANEL_BLANK_UNBLANK:
-		ts_debug("resume: event = %lu, blank = %d", event, *blank);
-		if (DRM_PANEL_EVENT_BLANK == event)
-			queue_work(core_data->ts_workqueue, &core_data->resume_work);
+		if (event == DRM_PANEL_EVENT_BLANK) {
+			WRITE_ONCE(core_data->panel_blanked, false);
+			queue_work(core_data->ts_workqueue, &core_data->display_state_work);
+		}
 		break;
 	case DRM_PANEL_BLANK_POWERDOWN:
 	case DRM_PANEL_BLANK_LP:
-		ts_debug("suspend: event = %lu, blank = %d", event, *blank);
-		if (DRM_PANEL_EARLY_EVENT_BLANK == event) {
-			cancel_work_sync(&core_data->resume_work);
-			queue_work(core_data->ts_workqueue, &core_data->suspend_work);
+		if (event == DRM_PANEL_EARLY_EVENT_BLANK) {
+			WRITE_ONCE(core_data->panel_blanked, true);
+			queue_work(core_data->ts_workqueue, &core_data->display_state_work);
 		}
 		break;
 
@@ -2385,8 +2419,8 @@ static int goodix_ts_probe(struct platform_device *pdev)
 
 #if defined(CONFIG_DRM)
 	if (core_data->ts_workqueue) {
-		INIT_WORK(&core_data->resume_work, goodix_ts_resume_work);
-		INIT_WORK(&core_data->suspend_work, goodix_ts_suspend_work);
+		INIT_WORK(&core_data->display_state_work,
+			  goodix_ts_display_state_work);
 	}
 #endif
 
@@ -2444,9 +2478,8 @@ static int goodix_ts_remove(struct platform_device *pdev)
 #ifdef CONFIG_WT_QGKI
 	charger_notifier_chain_unregister(&core_data->charger_notif);
 #endif
-	if (core_data->ts_workqueue)
-		destroy_workqueue(core_data->ts_workqueue);
 #if defined(CONFIG_DRM)
+	proc_remove(core_data->display_inactive_entry);
 	if (active_panel)
 		drm_panel_notifier_unregister(active_panel, &core_data->drm_notifier);
 #elif defined(CONFIG_FB)
@@ -2454,6 +2487,8 @@ static int goodix_ts_remove(struct platform_device *pdev)
 #elif defined(CONFIG_HAS_EARLYSUSPEND)
 	unregister_early_suspend(&core_data->early_suspend);
 #endif
+	if (core_data->ts_workqueue)
+		destroy_workqueue(core_data->ts_workqueue);
 	core_data->initialized = 0;
 	core_module_prob_sate = CORE_MODULE_REMOVED;
 	if (atomic_read(&core_data->ts_esd.esd_on))

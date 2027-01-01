@@ -207,6 +207,7 @@ struct msm_geni_serial_port {
 	dma_addr_t rx_dma;
 	int loopback;
 	int wakeup_irq;
+	bool wakeup_irq_armed;
 	unsigned char wakeup_byte;
 	struct wakeup_source *geni_wake;
 	void *ipc_log_tx;
@@ -2393,7 +2394,10 @@ static void msm_geni_serial_shutdown(struct uart_port *uport)
 
 		if (msm_port->wakeup_irq > 0) {
 			irq_set_irq_wake(msm_port->wakeup_irq, 0);
-			disable_irq(msm_port->wakeup_irq);
+			if (msm_port->wakeup_irq_armed) {
+				disable_irq(msm_port->wakeup_irq);
+				msm_port->wakeup_irq_armed = false;
+			}
 			free_irq(msm_port->wakeup_irq, uport);
 		}
 
@@ -3613,9 +3617,12 @@ static int msm_geni_serial_runtime_suspend(struct device *dev)
 		goto exit_runtime_suspend;
 	}
 
-	if (port->wakeup_irq > 0) {
+	/* Check if port is in open state before enabling wakeup_irq */
+	if (port->wakeup_irq > 0 && !port->wakeup_irq_armed &&
+	    port->uport.state && READ_ONCE(port->uport.state->port.tty)) {
 		port->edge_count = 0;
 		enable_irq(port->wakeup_irq);
+		port->wakeup_irq_armed = true;
 	}
 	IPC_LOG_MSG(port->ipc_log_pwr, "%s: End\n", __func__);
 	__pm_relax(port->geni_wake);
@@ -3635,8 +3642,10 @@ static int msm_geni_serial_runtime_resume(struct device *dev)
 	 */
 	__pm_relax(port->geni_wake);
 	__pm_stay_awake(port->geni_wake);
-	if (port->wakeup_irq > 0)
+	if (port->wakeup_irq_armed) {
 		disable_irq(port->wakeup_irq);
+		port->wakeup_irq_armed = false;
+	}
 	/*
 	 * Resources On.
 	 * Start Rx.

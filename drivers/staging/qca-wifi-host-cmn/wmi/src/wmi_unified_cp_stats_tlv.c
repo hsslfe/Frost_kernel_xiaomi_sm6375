@@ -156,6 +156,8 @@ QDF_STATUS wmi_stats_handler(void *buff, int32_t len,
 	}
 	ev = (wmi_ctrl_path_stats_event_fixed_param *)param_buf->fixed_param;
 
+	if (!ev || len < (int32_t)sizeof(*ev))
+		return QDF_STATUS_E_FAILURE;
 	curr_tlv_tag = WMITLV_GET_TLVTAG(ev->tlv_header);
 	curr_tlv_len = WMITLV_GET_TLVLEN(ev->tlv_header);
 	buf_ptr = (uint8_t *)param_buf->fixed_param;
@@ -164,27 +166,35 @@ QDF_STATUS wmi_stats_handler(void *buff, int32_t len,
 	params->request_id = ev->request_id;
 	params->status = ev->status;
 
+	if (curr_tlv_len + WMI_TLV_HDR_SIZE > (uint32_t)len)
+		return QDF_STATUS_E_FAILURE;
 	/* buffer should point to next TLV in event */
 	buf_ptr += (curr_tlv_len + WMI_TLV_HDR_SIZE);
 	len -= (curr_tlv_len + WMI_TLV_HDR_SIZE);
 
+	if (len < (int32_t)WMI_TLV_HDR_SIZE)
+		return len ? QDF_STATUS_E_FAILURE : QDF_STATUS_SUCCESS;
 	curr_tlv_tag = WMITLV_GET_TLVTAG(WMITLV_GET_HDR(buf_ptr));
 	curr_tlv_len = WMITLV_GET_TLVLEN(WMITLV_GET_HDR(buf_ptr));
 
 	wmi_debug("curr_tlv_len %d curr_tlv_tag %d rem_len %d", len,
 		  curr_tlv_len, curr_tlv_tag);
 
-	while ((len >= curr_tlv_len) &&
+	while ((len >= (int32_t)WMI_TLV_HDR_SIZE) &&
 	       (curr_tlv_tag >= WMITLV_TAG_FIRST_ARRAY_ENUM)) {
 		if (curr_tlv_tag == WMITLV_TAG_ARRAY_STRUC) {
 			/* Move to next WMITLV_TAG_ARRAY_STRUC */
 			buf_ptr += WMI_TLV_HDR_SIZE;
 			len -= WMI_TLV_HDR_SIZE;
-			if (len <= 0)
+			if (len < (int32_t)WMI_TLV_HDR_SIZE)
 				break;
 		}
 		curr_tlv_tag = WMITLV_GET_TLVTAG(WMITLV_GET_HDR(buf_ptr));
 		curr_tlv_len = WMITLV_GET_TLVLEN(WMITLV_GET_HDR(buf_ptr));
+
+		if (curr_tlv_len + WMI_TLV_HDR_SIZE > (uint32_t)len ||
+		    (curr_tlv_len && curr_tlv_len < WMI_TLV_HDR_SIZE))
+			return QDF_STATUS_E_FAILURE;
 
 		wmi_debug("curr_tlv_len %d curr_tlv_tag %d rem_len %d",
 			  len, curr_tlv_len, curr_tlv_tag);

@@ -639,6 +639,9 @@ int dsi_panel_set_backlight(struct dsi_panel *panel, u32 bl_lvl)
 		return 0;
 	}
 
+	if (bl_lvl && bl_lvl < bl->bl_min_level)
+		bl_lvl = bl->bl_min_level;
+
 	DSI_DEBUG("backlight type:%d lvl:%d\n", bl->type, bl_lvl);
 	switch (bl->type) {
 	case DSI_BACKLIGHT_WLED:
@@ -4793,22 +4796,13 @@ int dsi_panel_enable(struct dsi_panel *panel)
 	else
 		panel->panel_initialized = true;
 
-	panel->dsi_refresh_flag = 60;
-	if (panel->cur_mode->timing.refresh_rate == 120) {
-		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_BC_120HZ);
-		if (unlikely(rc))
-			DSI_ERR("[%s] failed to send DSI_CMD_SET_DISP_BC_120HZ cmd, rc=%d\n",
-				panel->name, rc);
-		else
-			panel->dsi_refresh_flag = 120;
-	}
-
 	mutex_unlock(&panel->panel_lock);
 	return rc;
 }
 
 int dsi_panel_post_enable(struct dsi_panel *panel)
 {
+	enum dsi_cmd_set_type cmd;
 	int rc = 0;
 
 	if (!panel) {
@@ -4824,6 +4818,19 @@ int dsi_panel_post_enable(struct dsi_panel *panel)
 		       panel->name, rc);
 		goto error;
 	}
+
+	if (!panel->cur_mode) {
+		rc = -EINVAL;
+		goto error;
+	}
+
+	cmd = panel->cur_mode->timing.refresh_rate == 120 ?
+		DSI_CMD_SET_DISP_BC_120HZ : DSI_CMD_SET_DISP_BC_60HZ;
+	rc = dsi_panel_tx_cmd_set(panel, cmd);
+	if (!rc)
+		panel->dsi_refresh_flag = panel->cur_mode->timing.refresh_rate;
+	else
+		DSI_ERR("[%s] backlight timing failed: %d\n", panel->name, rc);
 error:
 	mutex_unlock(&panel->panel_lock);
 	return rc;

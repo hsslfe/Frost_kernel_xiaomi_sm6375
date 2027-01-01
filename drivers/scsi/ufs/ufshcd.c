@@ -7879,6 +7879,7 @@ reinit:
 		int err;
 
 		ufshcd_vops_device_reset(hba);
+		ufs_put_device_desc(hba);
 
 		/* Reset the host controller */
 		spin_lock_irqsave(hba->host->host_lock, flags);
@@ -8855,7 +8856,9 @@ static int ufshcd_suspend(struct ufs_hba *hba, enum ufs_pm_op pm_op)
 		if ((ufshcd_is_runtime_pm(pm_op) && !hba->auto_bkops_enabled) ||
 		    !ufshcd_is_runtime_pm(pm_op)) {
 			/* ensure that bkops is disabled */
-			ufshcd_disable_auto_bkops(hba);
+			ret = ufshcd_disable_auto_bkops(hba);
+			if (ret)
+				goto enable_gating;
 		}
 
 		if (!hba->dev_info.b_rpm_dev_flush_capable) {
@@ -9171,11 +9174,7 @@ int ufshcd_system_resume(struct ufs_hba *hba)
 	if (!hba)
 		return -EINVAL;
 
-	if (!hba->is_powered || pm_runtime_suspended(hba->dev))
-		/*
-		 * Let the runtime resume take care of resuming
-		 * if runtime suspended.
-		 */
+	if (!hba->is_powered)
 		goto out;
 	else
 		ret = ufshcd_resume(hba, UFS_SYSTEM_PM);
@@ -9183,8 +9182,14 @@ out:
 	trace_ufshcd_system_resume(dev_name(hba->dev), ret,
 		ktime_to_us(ktime_sub(ktime_get(), start)),
 		hba->curr_dev_pwr_mode, hba->uic_link_state);
-	if (!ret)
+	if (!ret) {
 		hba->is_sys_suspended = false;
+		if (pm_runtime_suspended(hba->dev)) {
+			pm_runtime_disable(hba->dev);
+			pm_runtime_set_active(hba->dev);
+			pm_runtime_enable(hba->dev);
+		}
+	}
 	return ret;
 }
 EXPORT_SYMBOL(ufshcd_system_resume);

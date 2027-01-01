@@ -481,6 +481,10 @@ struct goodix_ts_core {
 	struct mutex call_back;
 #if defined(CONFIG_DRM)
 	struct notifier_block drm_notifier;
+	struct work_struct display_state_work;
+	struct proc_dir_entry *display_inactive_entry;
+	bool display_inactive;
+	bool panel_blanked;
 #elif defined(CONFIG_FB)
 	struct notifier_block fb_notifier;
 #elif defined(CONFIG_HAS_EARLYSUSPEND)

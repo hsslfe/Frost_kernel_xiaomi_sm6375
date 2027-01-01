@@ -85,6 +85,7 @@ struct bq2589x {
 
 	bool	enabled;
 	bool	is_bq25890h;
+	bool	policy_disabled;
 
 	int		vbus_volt;
 	int		vbat_volt;
@@ -129,6 +130,7 @@ struct bq2589x {
 static struct bq2589x *g_bq;
 
 static DEFINE_MUTEX(bq2589x_i2c_lock);
+static DEFINE_MUTEX(bq2589x_policy_lock);
 
 static int bq2589x_read_byte(struct bq2589x *bq, u8 *data, u8 reg)
 {
@@ -1054,7 +1056,10 @@ static void bq2589x_adjust_absolute_vindpm(struct bq2589x *bq)
 	/* wait for new adc data */
 	msleep(1000);
 	vbus_volt = bq2589x_adc_read_vbus_volt(bq);
-	ret = bq2589x_enable_charger(bq);
+	/* A policy update can arrive during the one-second SDP measurement. */
+	mutex_lock(&bq2589x_policy_lock);
+	ret = bq->policy_disabled ? 0 : bq2589x_enable_charger(bq);
+	mutex_unlock(&bq2589x_policy_lock);
 	if (ret < 0) {
 		dev_err(bq->dev, "%s:failed to enable charger\n",__func__);
 		return;
@@ -1261,7 +1266,9 @@ static void bq2589x_monitor_workfunc(struct work_struct *work)
 	if (val.intval < 100)
 		bq2589x_update_bits(bq, BQ2589X_REG_08, BQ2589X_BAT_COMP_MASK, 2 << 5);
 
-	if (bq->vbus_volt >= 4800) {
+	if (bq->vbus_volt >= 4800 && (bq->status & BQ2589X_STATUS_PLUGIN) &&
+	    bq->vbus_type != BQ2589X_VBUS_NONE &&
+	    bq->vbus_type != BQ2589X_VBUS_OTG) {
 		vindpm = bq2589x_read_vindpm_volt(bq);
 		if (vindpm > bq->vbus_volt) {
 			bq2589x_enter_hiz_mode(bq);
@@ -1514,10 +1521,13 @@ static int bq_iio_write_raw(struct iio_dev *indio_dev,
 			bq2589x_set_chargevoltage(bq, 4608);
 		break;
 	case PSY_IIO_CHARGING_ENABLED:
-		if(val1)
+		mutex_lock(&bq2589x_policy_lock);
+		bq->policy_disabled = !val1;
+		if (val1)
 			bq2589x_enable_charger(bq);
 		else
 			bq2589x_disable_charger(bq);
+		mutex_unlock(&bq2589x_policy_lock);
 		break;
 	case PSY_IIO_OTG_ENABLE:
 		gpio_direction_output(g_bq->otg_gpio, val1);
