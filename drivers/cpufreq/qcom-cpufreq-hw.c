@@ -393,7 +393,8 @@ static int qcom_cpu_resources_init(struct platform_device *pdev,
 	void __iomem *base;
 	char pdmem_name[MAX_FN_SIZE] = {};
 	char sdpm_name[MAX_FN_SIZE] = {};
-	int ret, cpu_r, len, reg, size, i, j;
+	int ret, cpu_r, len, i, j;
+	u32 reg, size;
 
 	c = devm_kzalloc(dev, sizeof(*c), GFP_KERNEL);
 	if (!c)
@@ -453,6 +454,9 @@ static int qcom_cpu_resources_init(struct platform_device *pdev,
 	snprintf(sdpm_name, sizeof(sdpm_name), "qcom,sdpm-cx-mx-%d", index);
 	len = of_property_count_u32_elems(dev->of_node, sdpm_name);
 	if (len > 0) {
+		if (len % MAX_ROW)
+			return -EINVAL;
+
 		c->sdpm_base_count = len / MAX_ROW;
 		c->sdpm_base = devm_kcalloc(dev, c->sdpm_base_count,
 					sizeof(*c->sdpm_base), GFP_KERNEL);
@@ -460,16 +464,19 @@ static int qcom_cpu_resources_init(struct platform_device *pdev,
 			return -ENOMEM;
 
 		for (i = 0, j = 0; i < c->sdpm_base_count; i++, j += 2) {
-			of_property_read_u32_index(dev->of_node, sdpm_name,
-								j, &reg);
-			of_property_read_u32_index(dev->of_node, sdpm_name,
-								j + 1, &size);
+			ret = of_property_read_u32_index(dev->of_node, sdpm_name,
+							 j, &reg);
+			if (ret)
+				return ret;
+
+			ret = of_property_read_u32_index(dev->of_node, sdpm_name,
+							 j + 1, &size);
+			if (ret)
+				return ret;
+
 			base = devm_ioremap(dev, reg, size);
-			if (IS_ERR(base)) {
-				dev_err(dev, "Failed to map base %d domain-%d\n",
-						i, index);
-				return PTR_ERR(base);
-			}
+			if (!base)
+				return -ENOMEM;
 
 			c->sdpm_base[i] = base;
 		}
