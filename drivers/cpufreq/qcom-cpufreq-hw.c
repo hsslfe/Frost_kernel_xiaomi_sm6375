@@ -113,9 +113,21 @@ qcom_cpufreq_hw_fast_switch(struct cpufreq_policy *policy,
 {
 	int index;
 
+	/*
+	 * The core clamps target_freq again before dispatch. A policy
+	 * change can make the governor's previously resolved index stale.
+	 */
 	index = policy->cached_resolved_idx;
-	if (index < 0)
-		return 0;
+	if (unlikely(index < 0 || index >= lut_max_entries ||
+		     policy->freq_table[index].frequency != target_freq)) {
+		unsigned int relation = target_freq >= policy->max ?
+					CPUFREQ_RELATION_H : CPUFREQ_RELATION_L;
+
+		index = cpufreq_frequency_table_target(policy, target_freq,
+						       relation);
+		if (index < 0)
+			return 0;
+	}
 
 	if (qcom_cpufreq_hw_target_index(policy, index))
 		return 0;
