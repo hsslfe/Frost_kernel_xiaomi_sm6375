@@ -32552,7 +32552,7 @@ static int msm_voice_source_tracking_get(struct snd_kcontrol *kcontrol,
 		memset(&FnnSourceTrackingData, 0, sizeof(struct fluence_nn_source_tracking_param));
 		ret = voc_get_fnn_source_tracking(&FnnSourceTrackingData);
 		if (ret) {
-			pr_err("%s: Error getting FNN ST Params, err=%d\n",
+			pr_debug("%s: Error getting FNN ST Params, err=%d\n",
 				__func__, ret);
 
 			ret = -EINVAL;
@@ -32564,7 +32564,7 @@ static int msm_voice_source_tracking_get(struct snd_kcontrol *kcontrol,
 		memset(&sourceTrackingData, 0, sizeof(struct source_tracking_param));
 		ret = voc_get_source_tracking(&sourceTrackingData);
 		if (ret) {
-			pr_err("%s: Error getting Source Tracking Params, err=%d\n",
+			pr_debug("%s: Error getting Source Tracking Params, err=%d\n",
 				__func__, ret);
 
 			ret = -EINVAL;
@@ -32805,7 +32805,7 @@ static int msm_audio_source_tracking_get(struct snd_kcontrol *kcontrol,
 	if (strnstr(kcontrol->id.name, "FNN", sizeof("FNN"))) {
 		ret = adm_get_fnn_source_tracking(port_id, copp_idx, &FnnSourceTrackingData);
 		if (ret) {
-			pr_err("%s: Error getting FNN STM Params, err=%d\n",
+			pr_debug("%s: Error getting FNN STM Params, err=%d\n",
 				__func__, ret);
 
 			ret = -EINVAL;
@@ -32816,7 +32816,7 @@ static int msm_audio_source_tracking_get(struct snd_kcontrol *kcontrol,
 	} else {
 		ret = adm_get_source_tracking(port_id, copp_idx, &sourceTrackingData);
 		if (ret) {
-			pr_err("%s: Error getting Source Tracking Params, err=%d\n",
+			pr_debug("%s: Error getting Source Tracking Params, err=%d\n",
 				__func__, ret);
 
 			ret = -EINVAL;
