@@ -77,7 +77,6 @@
 #include "internal.h"
 #include "shuffle.h"
 
-atomic_long_t kswapd_waiters = ATOMIC_LONG_INIT(0);
 atomic_long_t kshrinkd_waiters = ATOMIC_LONG_INIT(0);
 
 /* prevent >1 _updater_ of zone percpu pageset ->high and ->batch fields */
@@ -4578,7 +4577,6 @@ __alloc_pages_slowpath(gfp_t gfp_mask, unsigned int order,
 	unsigned int cpuset_mems_cookie;
 	unsigned int zonelist_iter_cookie;
 	int reserve_flags;
-	bool woke_kswapd = false;
 	bool woke_kshrinkd = false;
 
 	/*
@@ -4616,10 +4614,6 @@ restart:
 		goto nopage;
 
 	if (alloc_flags & ALLOC_KSWAPD) {
-		if (!woke_kswapd) {
-			atomic_long_inc(&kswapd_waiters);
-			woke_kswapd = true;
-		}
 		if (!woke_kshrinkd) {
 			atomic_long_inc(&kshrinkd_waiters);
 			woke_kshrinkd = true;
@@ -4875,8 +4869,6 @@ nopage:
 	}
 fail:
 got_pg:
-	if (woke_kswapd)
-		atomic_long_dec(&kswapd_waiters);
 	if (woke_kshrinkd)
 		atomic_long_dec(&kshrinkd_waiters);
 	if (!page)
