@@ -2409,8 +2409,11 @@ QDF_STATUS hdd_hostapd_sap_event_cb(struct sap_event *sap_event,
 					     &cache_stainfo, true,
 					     STA_INFO_HOSTAPD_SAP_EVENT_CB);
 		}
-		hdd_nofl_info("SAP disassociated " QDF_MAC_ADDR_FMT,
-			      QDF_MAC_ADDR_REF(wrqu.addr.sa_data));
+		pr_info_ratelimited("qcacld: SAP disconnect reason=%u status=%u rssi=%d retries=%u\n",
+				    disassoc_comp->reason_code,
+				    disassoc_comp->status_code,
+				    disassoc_comp->rssi,
+				    disassoc_comp->rx_retry_cnt);
 
 		qdf_status = qdf_event_set(&hostapd_state->qdf_sta_disassoc_event);
 		if (!QDF_IS_STATUS_SUCCESS(qdf_status))
