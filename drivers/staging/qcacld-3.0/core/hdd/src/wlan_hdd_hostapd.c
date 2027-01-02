@@ -7033,7 +7033,7 @@ int wlan_hdd_cfg80211_change_beacon(struct wiphy *wiphy,
  */
 void hdd_sap_indicate_disconnect_for_sta(struct hdd_adapter *adapter)
 {
-	struct sap_event sap_event;
+	struct sap_event sap_event = {0};
 	struct sap_context *sap_ctx;
 	struct hdd_station_info *sta_info, *tmp = NULL;
 
