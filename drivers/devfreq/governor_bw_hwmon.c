@@ -25,7 +25,8 @@
 #include "governor.h"
 #include "governor_bw_hwmon.h"
 
-#define NUM_MBPS_ZONES		10
+/* Eleven SM6375 bandwidth steps plus the zero terminator. */
+#define NUM_MBPS_ZONES		12
 struct hwmon_node {
 	unsigned int		guard_band_mbps;
 	unsigned int		decay_rate;

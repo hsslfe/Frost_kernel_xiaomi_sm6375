@@ -112,7 +112,7 @@ These checks cannot establish that Android init or the manager ran correctly.
 
 ## Build
 
-Push a commit to `17-ksunext` to run `.github/workflows/positron-veux.yml`.
+Push a commit to `17-ksunext-susfs` to run `.github/workflows/positron-veux.yml`.
 The workflow uses LLVM 18 and `arch/arm64/configs/veux_defconfig` in a clean
 checkout with an LLVM 18 compiler cache restored by GitHub Actions. A successful run has
 two separate artifacts.

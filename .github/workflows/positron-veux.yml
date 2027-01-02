@@ -1,7 +1,7 @@
 name: Build Positron for veux and peux
 on:
   push:
-    branches: [17-ksunext]
+    branches: [17-ksunext-susfs]
   workflow_dispatch:
 
 permissions:
