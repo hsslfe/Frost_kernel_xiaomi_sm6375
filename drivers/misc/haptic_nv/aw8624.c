@@ -2801,7 +2801,7 @@ static int aw8624_parse_dt(struct device *dev, struct aw8624 *aw8624,
 		rc = of_property_read_u32(child_node, "qcom,wf-play-rate-us",
 					  &tmp);
 		if (rc < 0)
-			printk("%s: Read qcom,wf-play-rate-us failed !\n",
+			pr_debug("%s: Read qcom,wf-play-rate-us failed !\n",
 			       __func__);
 		else
 			effect->play_rate_us = tmp;
@@ -2811,7 +2811,7 @@ static int aw8624_parse_dt(struct device *dev, struct aw8624 *aw8624,
 		rc = of_property_read_u32(child_node, "qcom,wf-repeat-count",
 					  &tmp);
 		if (rc < 0) {
-			printk("%s: Read  qcom,wf-repeat-count failed !\n",
+			pr_debug("%s: Read  qcom,wf-repeat-count failed !\n",
 			       __func__);
 		} else {
 			for (j = 0; j < ARRAY_SIZE(wf_repeat); j++)
@@ -2825,7 +2825,7 @@ static int aw8624_parse_dt(struct device *dev, struct aw8624 *aw8624,
 		rc = of_property_read_u32(child_node, "qcom,wf-s-repeat-count",
 					  &tmp);
 		if (rc < 0) {
-			printk("%s: Read  qcom,wf-s-repeat-count failed !\n",
+			pr_debug("%s: Read  qcom,wf-s-repeat-count failed !\n",
 			       __func__);
 		} else {
 			for (j = 0; j < ARRAY_SIZE(wf_s_repeat); j++)
@@ -4627,4 +4627,3 @@ module_exit(aw8624_i2c_exit);
 
 MODULE_DESCRIPTION("AW8624 Haptic Driver");
 MODULE_LICENSE("GPL v2");
-
